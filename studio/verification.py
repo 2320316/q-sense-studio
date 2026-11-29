@@ -54,7 +54,7 @@ def verify(job: Path, settings: TrialSettings):
     if getattr(truth, "ndim", 1) == 2:
         truth = truth[:, p_idx]
     target_ids = (ids + p["horizon"]) if multi else ids
-    with (job / "forecast.csv").open() as f:
+    with (job / "forecast.csv").open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     if [r["timestamp"] for r in rows] != [p["dates"][i].isoformat() for i in target_ids]:
         raise ValueError("Archived forecast timestamps differ from the test fold")

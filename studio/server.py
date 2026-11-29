@@ -1,5 +1,7 @@
 import csv
 import io
+import mimetypes
+import os
 import shutil
 import subprocess
 import sys
@@ -49,6 +51,9 @@ from .weather import (
 )
 from .worker import update
 
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
 STATIC = Path(__file__).parent / "static"
 
 
@@ -78,10 +83,16 @@ def supervise(stop):
         )
         if queued:
             key = queued[0]["id"]
-            with (folder("runs", key) / "worker.log").open("a") as log:
+            worker_env = {
+                **os.environ,
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
+            }
+            with (folder("runs", key) / "worker.log").open("a", encoding="utf-8") as log:
                 process = subprocess.Popen(
                     [sys.executable, "-m", "studio.worker", key],
                     cwd=Path(__file__).resolve().parents[1],
+                    env=worker_env,
                     stdout=log,
                     stderr=log,
                 )
@@ -455,7 +466,7 @@ def inspection(key: str, job: int):
 
 @app.get("/api/runs/{key}/series/{job}")
 def points(key: str, job: int):
-    with (job_folder(key, job) / "forecast.csv").open() as f:
+    with (job_folder(key, job) / "forecast.csv").open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     return thin(rows, 1800)
 
@@ -485,7 +496,7 @@ def download(key: str, artifact: str, job: int = 0):
         jobroot = job_folder(key, job)
         meta = read(jobroot / "result.json")
         cfg = read(root / "config.json")
-        with (jobroot / "forecast.csv").open() as f:
+        with (jobroot / "forecast.csv").open(encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         fig = Figure(figsize=(10, 4), layout="constrained")
         ax = fig.subplots()

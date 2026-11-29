@@ -61,7 +61,7 @@ def report(root, c):
     cache = {}
     for path in sorted(root.glob("job-*/result.json")):
         j = read(path)
-        with (path.parent / "forecast.csv").open() as f:
+        with (path.parent / "forecast.csv").open(encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         key = (j["fold"], j["seed"], j["init"], j["arm"])
         cache[key] = rows

@@ -158,7 +158,9 @@ def layer(path):
         if not all(path.with_suffix(ext).exists() for ext in (".dbf", ".shx", ".prj")):
             raise ValueError(f"{path.name} needs matching .dbf, .shx and .prj files")
         tf = Transformer.from_crs(
-            path.with_suffix(".prj").read_text(), 4326, always_xy=True
+            path.with_suffix(".prj").read_text(encoding="utf-8", errors="replace"),
+            4326,
+            always_xy=True,
         )
         with shapefile.Reader(str(path)) as reader:
             box = tf.transform_bounds(*reader.bbox)

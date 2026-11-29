@@ -383,11 +383,25 @@ export function WawaMap3D({
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-    } catch (e) {
-      setWebglErr("WebGL 3D context could not initialize in this browser.");
-      return undefined;
+    } catch {
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: "default" });
+      } catch {
+        setWebglErr("WebGL 3D context could not initialize in this browser.");
+        return undefined;
+      }
     }
     setWebglErr("");
+
+    const onContextLost = (e) => {
+      e.preventDefault();
+      setWebglErr("WebGL context paused by OS graphics driver. Waiting to restore…");
+    };
+    const onContextRestored = () => {
+      setWebglErr("");
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+    renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
 
     const width = container.clientWidth || 680;
     const height = container.clientHeight || 400;
@@ -593,6 +607,8 @@ export function WawaMap3D({
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.domElement.removeEventListener("pointerdown", onCanvasPointerDown);
       renderer.domElement.removeEventListener("pointerup", onCanvasPointerUp);
       controls.dispose();

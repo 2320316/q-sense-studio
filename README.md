@@ -7,6 +7,7 @@ A local research application for training Quantum-Train LSTM forecasts for Baran
 Install 64-bit Python **3.11 or newer** with pip. Python 3.12 is the cross-platform CI target. Clone or download this repository and extract it to a writable folder.
 
 - **macOS:** Double-click **Start Studio.command** or run `bash "Start Studio.command"` from Terminal.
+- **Linux:** Run `./Start-Studio.sh` (or `bash Start-Studio.sh`) from a terminal.
 - **Windows 11:** Open PowerShell in the extracted folder and run `.\Start-Studio.ps1`. If local policy prevents running scripts, use the Python commands below in a terminal.
 
 ```powershell

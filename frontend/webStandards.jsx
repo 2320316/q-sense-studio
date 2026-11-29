@@ -634,6 +634,9 @@ const supportsAnchorPositioning = () =>
 const supportsNativeFocusGroup = () =>
   typeof HTMLElement !== "undefined" && "focusGroup" in HTMLElement.prototype;
 
+const supportsNativePopover = () =>
+  typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
+
 function positionContextMenu(menu, targetEl, cursorPoint) {
   if (!menu) return;
   const useAnchor = !cursorPoint && supportsAnchorPositioning() && targetEl;
@@ -674,13 +677,55 @@ export function ContextMenuRow({
   const btnRef = useRef(null);
   const cursorAnchorRef = useRef(null);
   const pointRef = useRef(null);
-  const pointerOpenedRef = useRef(false);
 
   const [open, setOpen] = useState(false);
+
+  const hideMenu = useCallback(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    if (supportsNativePopover()) {
+      try {
+        if (menu.matches(":popover-open")) menu.hidePopover();
+      } catch {
+        // Already closed
+      }
+    } else if (menu.getAttribute("data-fallback-open") === "true") {
+      menu.removeAttribute("data-fallback-open");
+      menu.style.left = "";
+      menu.style.top = "";
+      menu.style.positionAnchor = "";
+      pointRef.current = null;
+      setOpen(false);
+    }
+  }, []);
 
   useEffect(() => {
     const menu = menuRef.current;
     if (!menu) return undefined;
+
+    if (!supportsNativePopover()) {
+      const onDocPointerDown = (e) => {
+        if (
+          menu.getAttribute("data-fallback-open") === "true" &&
+          !menu.contains(e.target) &&
+          !btnRef.current?.contains(e.target)
+        ) {
+          hideMenu();
+        }
+      };
+      const onDocKeyDown = (e) => {
+        if (e.key === "Escape" && menu.getAttribute("data-fallback-open") === "true") {
+          hideMenu();
+          btnRef.current?.focus();
+        }
+      };
+      document.addEventListener("pointerdown", onDocPointerDown);
+      document.addEventListener("keydown", onDocKeyDown);
+      return () => {
+        document.removeEventListener("pointerdown", onDocPointerDown);
+        document.removeEventListener("keydown", onDocKeyDown);
+      };
+    }
 
     const onToggle = (e) => {
       const isOpen = e.newState === "open";
@@ -700,7 +745,6 @@ export function ContextMenuRow({
         }
       } else {
         pointRef.current = null;
-        pointerOpenedRef.current = false;
         menu.style.left = "";
         menu.style.top = "";
         menu.style.positionAnchor = "";
@@ -709,7 +753,7 @@ export function ContextMenuRow({
 
     menu.addEventListener("toggle", onToggle);
     return () => menu.removeEventListener("toggle", onToggle);
-  }, []);
+  }, [hideMenu]);
 
   // Polyfill roving arrow/Home/End focusgroup navigation only when native focusGroup is absent
   useEffect(() => {
@@ -752,10 +796,22 @@ export function ContextMenuRow({
   const openAt = (clientX, clientY) => {
     const menu = menuRef.current;
     if (!menu) return;
-    pointRef.current = { x: clientX, y: clientY };
-    if (cursorAnchorRef.current) {
-      cursorAnchorRef.current.style.left = `${clientX}px`;
-      cursorAnchorRef.current.style.top = `${clientY}px`;
+    pointRef.current = clientX != null && clientY != null ? { x: clientX, y: clientY } : null;
+    if (pointRef.current && cursorAnchorRef.current) {
+      cursorAnchorRef.current.style.left = `${pointRef.current.x}px`;
+      cursorAnchorRef.current.style.top = `${pointRef.current.y}px`;
+    }
+    if (!supportsNativePopover()) {
+      menu.setAttribute("data-fallback-open", "true");
+      setOpen(true);
+      requestAnimationFrame(() => {
+        positionContextMenu(menu, btnRef.current, pointRef.current);
+        const firstEnabled = focusgroupRef.current?.querySelector(
+          'button:not(:disabled), [role="menuitem"]:not([aria-disabled="true"])',
+        );
+        firstEnabled?.focus({ preventScroll: true });
+      });
+      return;
     }
     try {
       if (menu.matches(":popover-open")) menu.hidePopover();
@@ -770,17 +826,7 @@ export function ContextMenuRow({
       className={`listRow ${selected ? "selected" : ""}`}
       onContextMenu={(e) => {
         e.preventDefault();
-        const x = e.clientX;
-        const y = e.clientY;
-        queueMicrotask(() => {
-          if (!pointerOpenedRef.current) openAt(x, y);
-        });
-      }}
-      onPointerUp={(e) => {
-        if (e.button === 2 || (e.button === 0 && e.ctrlKey)) {
-          pointerOpenedRef.current = true;
-          openAt(e.clientX, e.clientY);
-        }
+        openAt(e.clientX, e.clientY);
       }}
     >
       <button
@@ -802,8 +848,13 @@ export function ContextMenuRow({
         aria-expanded={open}
         aria-label={`Actions for ${menuLabel}`}
         style={{ anchorName: btnAnchorName }}
-        onClick={() => {
+        onClick={(e) => {
           pointRef.current = null;
+          if (!supportsNativePopover()) {
+            e.preventDefault();
+            if (menuRef.current?.getAttribute("data-fallback-open") === "true") hideMenu();
+            else openAt(null, null);
+          }
         }}
       >
         <svg
@@ -844,11 +895,7 @@ export function ContextMenuRow({
                 className={`ctx-menu-item ${item.danger ? "danger" : ""}`}
                 disabled={Boolean(item.disabled)}
                 onClick={() => {
-                  try {
-                    menuRef.current?.hidePopover();
-                  } catch {
-                    // Already closed
-                  }
+                  hideMenu();
                   item.onSelect?.();
                 }}
               >

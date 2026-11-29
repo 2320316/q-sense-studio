@@ -478,7 +478,7 @@ def run(root, c, plan, notify, halt):
         p_idx = p.get("primary_idx", 0)
         actual = raw_actual[:, p_idx] if multi else raw_actual
         ids = (raw_ids + p["horizon"]) if multi else raw_ids
-        with (job / "forecast.csv").open("w", newline="") as f:
+        with (job / "forecast.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
                 ["timestamp", "observed", "origin_stage", "origin_6h_ago", *forecast]

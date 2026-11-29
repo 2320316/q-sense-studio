@@ -93,6 +93,48 @@
       --scroll-thumb: var(--scroll-thumb-dark);
     }
 
+    &:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+      --base: var(--base-dark);
+      --panel: var(--panel-dark);
+      --raised: var(--raised-dark);
+      --sidebar-bg: var(--sidebar-dark);
+      --edge: var(--edge-dark);
+      --grid: var(--grid-dark);
+      --ink: var(--ink-dark);
+      --secondary: var(--secondary-dark);
+      --muted: var(--muted-dark);
+      --accent: var(--accent-dark);
+      --accent-hover: var(--accent-hover-dark);
+      --accent-ink: var(--accent-ink-dark);
+      --advisory: var(--advisory-dark);
+      --critical: var(--critical-dark);
+      --ok: var(--ok-dark);
+      --scroll-track: var(--scroll-track-dark);
+      --scroll-thumb: var(--scroll-thumb-dark);
+    }
+
+    &:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+      --base: var(--base-light);
+      --panel: var(--panel-light);
+      --raised: var(--raised-light);
+      --sidebar-bg: var(--sidebar-light);
+      --edge: var(--edge-light);
+      --grid: var(--grid-light);
+      --ink: var(--ink-light);
+      --secondary: var(--secondary-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-hover: var(--accent-hover-light);
+      --accent-ink: var(--accent-ink-light);
+      --advisory: var(--advisory-light);
+      --critical: var(--critical-light);
+      --ok: var(--ok-light);
+      --scroll-track: var(--scroll-track-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+    }
+
     @supports (color: light-dark(white, black)) {
       --base: light-dark(var(--base-light), var(--base-dark));
       --panel: light-dark(var(--panel-light), var(--panel-dark));
@@ -111,13 +153,6 @@
       --ok: light-dark(var(--ok-light), var(--ok-dark));
       --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
       --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
-    }
-
-    &:has(> head > meta[name="color-scheme"][content="dark"]) {
-      color-scheme: dark;
-    }
-    &:has(> head > meta[name="color-scheme"][content="light"]) {
-      color-scheme: light;
     }
 
     --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -2062,6 +2097,17 @@
       position-area: block-end span-inline-end;
       position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
       margin-block-start: 4px;
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    .ctx-menu {
+      display: none;
+    }
+
+    .ctx-menu[data-fallback-open="true"] {
+      display: block;
+      z-index: 9999;
     }
   }
 
