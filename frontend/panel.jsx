@@ -1,3 +1,5 @@
+import { Verification } from "./diagnostics";
+import { QuantumFigure } from "./quantumFigure";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ForecastEvidence,
@@ -257,12 +259,47 @@ function QuantumReplay({
   unit,
   epochs,
   status,
+  figureOnly,
+  showCircuit,
+  classical,
+  classicalProgress,
+  plan,
+  context,
+  name,
 }) {
   const [frames, setFrames] = useState([]),
     [index, setIndex] = useState(null),
     [playing, setPlaying] = useState(false),
     [block, setBlock] = useState(0),
     [error, setError] = useState("");
+  const svgRef = useRef(null);
+  const [savedControl, setSavedControl] = useState([]);
+  useEffect(() => {
+    let ok = true;
+    setSavedControl([]);
+    if (figureOnly && !warm && classical && !classicalProgress?.length)
+      api(`runs/${run}/jobs/${classical.job}/inspection`)
+        .then((v) => {
+          if (ok) setSavedControl(v.validation_history || []);
+        })
+        .catch((e) => {
+          if (ok) setError(e.message);
+        });
+    return () => {
+      ok = false;
+    };
+  }, [figureOnly, warm, run, classical?.job, !!classicalProgress?.length]);
+  function exportFigure() {
+    const svg = new XMLSerializer().serializeToString(svgRef.current);
+    const url = URL.createObjectURL(
+      new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `qt-training-${run}-job-${job}-${warm ? "warm" : "fit"}-epoch-${frame.epoch}.svg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   const cursor = useRef(0);
   useEffect(() => {
     let disposed = false,
@@ -322,7 +359,7 @@ function QuantumReplay({
     <section className="panel replay">
       <div className="panelHead">
         <div>
-          <h2>Circuit replay</h2>
+          <h2>{figureOnly ? "Training comparison" : "Circuit replay"}</h2>
           <small>
             {warm ? "Hourly pretraining" : "Target-fold training"} · epoch-end
             measurements
@@ -385,68 +422,104 @@ function QuantumReplay({
               · retrain to capture epoch replay.
             </small>
           )}
-          <div className="quantumGrid">
-            <CircuitFrame {...{ frame, block, setBlock }} />
-            <div className="basisPanel">
-              <h3>Basis states</h3>
-              <small>
-                Most probable outcomes among {num(2 ** frame.qubits, 0)} states
-              </small>
-              <Bars
-                rows={frame.states
-                  .slice(0, 6)
-                  .map((id, i) => [
-                    id.toString(2).padStart(frame.qubits, "0"),
-                    100 * frame.probabilities[i],
-                  ])}
+          {figureOnly && selected >= 0 && (
+            <>
+              <QuantumFigure
+                frames={frames.slice(0, selected + 1)}
+                control={
+                  classicalProgress?.length ? classicalProgress : savedControl
+                }
+                {...{
+                  plan,
+                  result,
+                  classical,
+                  unit,
+                  name,
+                  context,
+                  epochs,
+                  warm,
+                  svgRef,
+                }}
               />
-              <small>
-                Measurement probability (%) · bars scaled to the leading state
-              </small>
-              {v != null && (
-                <div className="validationRead">
-                  <h3>Validation MAE at epoch {frame.epoch}</h3>
-                  <strong>
-                    {num(v)} {unit}
-                  </strong>
-                  {initial != null && (
-                    <small>
-                      Epoch {frames[0].epoch} measured {num(initial)} {unit}.
-                    </small>
+              <div className="actions">
+                <button onClick={showCircuit}>
+                  Inspect this epoch’s circuit
+                </button>
+                <button className="secondary" onClick={exportFigure}>
+                  Download panel figure (SVG)
+                </button>
+              </div>
+            </>
+          )}
+          {(!figureOnly || selected < 0) && (
+            <>
+              <div className="quantumGrid">
+                <CircuitFrame {...{ frame, block, setBlock }} />
+                <div className="basisPanel">
+                  <h3>Basis states</h3>
+                  <small>
+                    Most probable outcomes among {num(2 ** frame.qubits, 0)}{" "}
+                    states
+                  </small>
+                  <Bars
+                    rows={frame.states
+                      .slice(0, 6)
+                      .map((id, i) => [
+                        id.toString(2).padStart(frame.qubits, "0"),
+                        100 * frame.probabilities[i],
+                      ])}
+                  />
+                  <small>
+                    Measurement probability (%) · bars scaled to the leading
+                    state
+                  </small>
+                  {v != null && (
+                    <div className="validationRead">
+                      <h3>Validation MAE at epoch {frame.epoch}</h3>
+                      <strong>
+                        {num(v)} {unit}
+                      </strong>
+                      {initial != null && (
+                        <small>
+                          Epoch {frames[0].epoch} measured {num(initial)} {unit}
+                          .
+                        </small>
+                      )}
+                    </div>
                   )}
                 </div>
+              </div>
+              <p className="circuitFlow">
+                {frame.qubits} simulated qubits → basis probabilities → learned
+                weight mapper → classical LSTM forecast
+              </p>
+              {selected >= 0 && (
+                <QubitHistory
+                  frames={frames.slice(0, selected + 1)}
+                  block={block}
+                />
               )}
-            </div>
-          </div>
-          <p className="circuitFlow">
-            {frame.qubits} simulated qubits → basis probabilities → learned
-            weight mapper → classical LSTM forecast
-          </p>
-          {selected >= 0 && (
-            <QubitHistory
-              frames={frames.slice(0, selected + 1)}
-              block={block}
-            />
-          )}
-          {selected >= 0 && (
-            <LearningMonitor
-              history={frames.slice(0, selected + 1)}
-              epochs={epochs}
-              unit={unit}
-              status={
-                playing
-                  ? "Replaying"
-                  : index != null
-                    ? "Selected epoch"
-                    : status
-              }
-              caption={
-                "QT-LSTM · " +
-                (warm ? "hourly pretraining" : "target fold") +
-                " · through epoch " +
-                frame.epoch
-              }
-            />
+              {selected >= 0 && (
+                <LearningMonitor
+                  history={frames.slice(0, selected + 1)}
+                  epochs={epochs}
+                  unit={unit}
+                  status={
+                    playing
+                      ? "Replaying"
+                      : index != null
+                        ? "Selected epoch"
+                        : status
+                  }
+                  caption={
+                    "QT-LSTM · " +
+                    (warm ? "hourly pretraining" : "target fold") +
+                    " · through epoch " +
+                    frame.epoch
+                  }
+                />
+              )}
+            </>
           )}
         </>
       )}
@@ -458,7 +531,7 @@ export function PanelView({ runs, active, setActive, detail }) {
   const [choice, setChoice] = useState("follow"),
     [phase, setPhase] = useState("auto"),
     [focus, setFocus] = useState(false),
-    [section, setSection] = useState("Circuit"),
+    [section, setSection] = useState("Training comparison"),
     [reference, setReference] = useState(null);
   useEffect(() => {
     let ok = true;
@@ -542,8 +615,10 @@ export function PanelView({ runs, active, setActive, detail }) {
         aria-label="Panel evidence"
       >
         {[
+          "Training comparison",
           "Circuit",
           "Forecasts & verification",
+          "Model stress test",
           "Thesis evaluation",
           ...(reference ? ["Wawa screenshots"] : []),
         ].map((label) => (
@@ -610,20 +685,35 @@ export function PanelView({ runs, active, setActive, detail }) {
             Fold {target.fold + 1} · seed {target.seed} · {target.init} ·{" "}
             {detail.state.status}
           </p>
-          {section === "Circuit" && (
+          {(section === "Circuit" || section === "Training comparison") && (
             <>
               <QuantumReplay
                 key={active + "-" + target.job + "-" + warm}
                 run={active}
                 job={target.job}
                 result={qt}
+                showCircuit={() => setSection("Circuit")}
+                figureOnly={section === "Training comparison"}
+                classical={classical}
+                plan={plan}
+                name={detail.state.name}
+                context={`fold ${target.fold + 1} · seed ${target.seed} · ${target.init}`}
+                classicalProgress={
+                  p?.arm === "classical" &&
+                  matched(p, target) &&
+                  (p.phase === "hourly pretraining") === warm
+                    ? p.history
+                    : null
+                }
                 epochs={detail.config.epochs}
                 status={detail.state.status}
                 {...{ warm, live, unit, ongoing }}
               />
-              <Comparison
-                {...{ qt, classical, ablation, compact, plan, unit }}
-              />
+              {section === "Circuit" && (
+                <Comparison
+                  {...{ qt, classical, ablation, compact, plan, unit }}
+                />
+              )}
             </>
           )}
           {section === "Forecasts & verification" && (
@@ -650,6 +740,23 @@ export function PanelView({ runs, active, setActive, detail }) {
                 </p>
               )}
             </>
+          )}
+          {section === "Model stress test" && (
+            <section className="panel">
+              {qt ? (
+                <Verification
+                  key={active + "-" + qt.job}
+                  id={active}
+                  job={qt.job}
+                  unit={unit}
+                />
+              ) : (
+                <p>
+                  The stress test becomes available after the selected QT model
+                  finishes training.
+                </p>
+              )}
+            </section>
           )}
           {section === "Thesis evaluation" &&
             (detail.statistics?.jobs ? (

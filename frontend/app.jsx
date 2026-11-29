@@ -282,15 +282,20 @@ function FieldSelect({ value, change, items }) {
     </select>
   );
 }
+const presentRun = new URLSearchParams(window.location.search).get("present");
+const linkedRun = /^[a-zA-Z0-9]{1,64}$/.test(presentRun || "")
+  ? presentRun
+  : "";
+
 function App() {
-  const [page, setPage] = useState("Overview"),
-    [openPanel, setOpenPanel] = useState(false),
+  const [page, setPage] = useState(linkedRun ? "Training" : "Overview"),
+    [openPanel, setOpenPanel] = useState(Boolean(linkedRun)),
     [library, setLibrary] = useState([]),
     [runs, setRuns] = useState([]),
     [sources, setSources] = useState([]),
     [devices, setDevices] = useState({ cpu: "Ready" }),
     [selected, setSelected] = useState(""),
-    [active, setActive] = useState(""),
+    [active, setActive] = useState(linkedRun),
     [detail, setDetail] = useState(null),
     [cfg, setCfg] = useState(preset("rainfall")),
     [stage, setStage] = useState([]),

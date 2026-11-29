@@ -354,7 +354,7 @@ def inspection(key: str, job: int):
         name: read(path / (name + ".json"))
         if (path / (name + ".json")).exists()
         else None
-        for name in ("diagnostics", "verification")
+        for name in ("diagnostics", "verification", "validation_history")
     }
 
 

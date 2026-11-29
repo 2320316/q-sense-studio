@@ -286,6 +286,8 @@ export function Verification({ id, job, unit }) {
   const [limit, setLimit] = useState(""),
     [rounds, setRounds] = useState(20),
     [seed, setSeed] = useState(42),
+    [outage, setOutage] = useState(3),
+    [noise, setNoise] = useState(0.25),
     [report, setReport] = useState(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -309,6 +311,8 @@ export function Verification({ id, job, unit }) {
         await api(endpoint + "/verify", {
           rounds: +rounds,
           seed: +seed,
+          outage_steps: +outage,
+          noise_std: +noise,
           max_mae: limit === "" ? null : +limit,
         }),
       );
@@ -322,11 +326,12 @@ export function Verification({ id, job, unit }) {
     stale = checks.map((r) => r.stale_mae).filter(Number.isFinite);
   return (
     <div className="verification">
-      <h3>Verify exported model</h3>
+      <h3>Model stress test</h3>
       <p>
-        Replay the held-out fold. Each seeded round selects up to 32 consecutive
-        test windows, repeats inference, then simulates a delayed reading by
-        holding the last input step at its previous value.
+        Each round replays the same held-out windows under four conditions.
+        Delay repeats the previous reading. Outage fills recent missing inputs
+        with their training means. Noise adds Gaussian jitter scaled by each
+        input’s training standard deviation.
       </p>
       <form onSubmit={run} className="weatherTools">
         <Field label="Rounds">
@@ -349,7 +354,28 @@ export function Verification({ id, job, unit }) {
             onChange={(e) => setSeed(e.target.value)}
           />
         </Field>
-        <Field label={`Delayed MAE limit (${unit})`}>
+        <Field label="Outage length (input steps)">
+          <input
+            type="number"
+            min="1"
+            max="144"
+            required
+            value={outage}
+            onChange={(e) => setOutage(e.target.value)}
+          />
+        </Field>
+        <Field label="Noise (training SD)">
+          <input
+            type="number"
+            min="0.000001"
+            max="5"
+            step="any"
+            required
+            value={noise}
+            onChange={(e) => setNoise(e.target.value)}
+          />
+        </Field>
+        <Field label={`MAE limit per block (${unit})`}>
           <input
             type="number"
             min="0"
@@ -411,7 +437,78 @@ export function Verification({ id, job, unit }) {
               : "No paired baseline available."}{" "}
             Blocks can overlap.
           </p>
-          {report.max_mae != null && (
+          {report.scenarios && (
+            <>
+              <h3>
+                {!report.passed
+                  ? "Replay integrity failed"
+                  : report.max_mae == null
+                    ? "Scenario results"
+                    : report.stress_passed
+                      ? "All blocks met the error limit"
+                      : "Error limit exceeded"}
+              </h3>
+              <p>
+                Each round uses {report.block} windows. Outage covers{" "}
+                {report.outage_steps} input steps. Noise is {report.noise_std}{" "}
+                training SD.
+                {report.max_mae != null &&
+                  ` Error limit: ${num(report.max_mae)} ${report.unit} per block.`}
+              </p>
+              <div className="scroll">
+                <table aria-label="Forecast error under sensor stress">
+                  <thead>
+                    <tr>
+                      <th>Condition</th>
+                      <th>Mean MAE ({report.unit})</th>
+                      <th>Change from clean ({report.unit})</th>
+                      <th>Worst block ({report.unit})</th>
+                      <th>Finite blocks</th>
+                      {report.max_mae != null && <th>Within limit</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(report.scenarios).map(([key, score]) => {
+                      const delta =
+                        score.mean_mae != null &&
+                        report.scenarios.clean.mean_mae != null
+                          ? score.mean_mae - report.scenarios.clean.mean_mae
+                          : null;
+                      return (
+                        <tr key={key}>
+                          <th scope="row">
+                            {
+                              {
+                                clean: "Clean replay",
+                                delay: "One-step delay",
+                                outage: "Missing readings",
+                                noise: "Noisy readings",
+                              }[key]
+                            }
+                          </th>
+                          <td>{num(score.mean_mae)}</td>
+                          <td>
+                            {delta > 0 ? "+" : ""}
+                            {num(delta)}
+                          </td>
+                          <td>{num(score.worst_mae)}</td>
+                          <td>
+                            {score.finite_rounds}/{checks.length}
+                          </td>
+                          {report.max_mae != null && (
+                            <td>
+                              {score.within_limit}/{checks.length}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          {!report.scenarios && report.max_mae != null && (
             <p>
               <strong>
                 {report.within_limit}/{checks.length} delayed-input trials

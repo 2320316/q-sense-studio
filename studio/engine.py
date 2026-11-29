@@ -255,6 +255,14 @@ def train_arm(c, p, arm, seed, dest, notify, halt, initial=None):
                 probabilities=values.tolist(),
                 angles=model.angles.cpu().tolist() if arm == "qt" else [],
             )
+    if arm == "classical":
+        save(
+            dest / "validation_history.json",
+            [
+                {"epoch": row["epoch"], "validation": row["validation"]}
+                for row in history
+            ],
+        )
     details = dict(
         best_epoch=best_epoch,
         trainable=sum(t.numel() for t in model.parameters() if t.requires_grad),

@@ -151,6 +151,18 @@ class Workbench(unittest.TestCase):
             )
 
         job = root / "job-000"
+        for completed in root.glob("job-*/result.json"):
+            result = read(completed)
+            inspection = self.client.get(
+                f"/api/runs/integration/jobs/{result['job']}/inspection"
+            ).json()
+            if result["arm"] == "classical":
+                self.assertEqual(len(inspection["validation_history"]), c.epochs)
+                self.assertEqual(
+                    inspection["validation_history"][-1]["epoch"], c.epochs
+                )
+            else:
+                self.assertIsNone(inspection["validation_history"])
         trace = read(job / "diagnostics.json")
         self.assertEqual(len(trace["gates"]), c.lookback)
         self.assertEqual(len(trace["quantum"]["angles"]), c.depth)
@@ -190,6 +202,34 @@ class Workbench(unittest.TestCase):
         self.assertTrue(check["passed"], check)
         self.assertEqual(len(check["rounds"]), 4)
         self.assertEqual(check["within_limit"], 0)
+        self.assertFalse(check["stress_passed"])
+        for key in ("clean", "delay", "outage", "noise"):
+            scores = [r["scenario_mae"][key] for r in check["rounds"]]
+            self.assertAlmostEqual(check["scenarios"][key]["mean_mae"], np.mean(scores))
+            self.assertEqual(check["scenarios"][key]["worst_mae"], max(scores))
+            self.assertEqual(check["scenarios"][key]["within_limit"], 0)
+        outage = self.client.post(
+            endpoint, json={"rounds": 1, "outage_steps": 144}
+        ).json()
+        self.assertEqual(outage["outage_steps"], c.lookback)
+        self.assertTrue(outage["stress_passed"])
+        const_input = (
+            float(model(torch.zeros_like(x)).item()) * scale["target_std"]
+            + scale["target_mean"]
+        )
+        prepared = prepare(c)
+        _, truth, ids = prepared["raw"][-1]
+        dates = [prepared["dates"][i].isoformat() for i in ids]
+        first_block = dates.index(outage["rounds"][0]["start"])
+        expected = np.abs(
+            const_input - truth[first_block : first_block + outage["block"]]
+        ).mean()
+        self.assertAlmostEqual(
+            outage["scenarios"]["outage"]["mean_mae"], expected, places=4
+        )
+        self.assertEqual(
+            self.client.post(endpoint, json={"noise_std": 0}).status_code, 422
+        )
         self.assertEqual(
             check["rounds"], self.client.post(endpoint, json=args).json()["rounds"]
         )
