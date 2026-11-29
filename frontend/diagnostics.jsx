@@ -1,9 +1,11 @@
 import { ConnectionRevision } from "./common";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, Field, labels, num, Tag } from "./common";
+import { FieldError, ResponsiveTable, useFormValidation } from "./webStandards";
 
-const mint = "#77dfce",
-  amber = "#eab67b";
+const mint = "var(--accent)",
+  amber = "var(--advisory)";
+
 function Network({ d }) {
   const n = d.edges.length,
     m = d.features.length;
@@ -56,7 +58,7 @@ function Network({ d }) {
             <text x="122" y={y(j, m) + 4} textAnchor="end">
               {name}
             </text>
-            <circle cx="130" cy={y(j, m)} r="3" fill="#c3ccca" />
+            <circle cx="130" cy={y(j, m)} r="3" fill="var(--secondary)" />
           </g>
         ))}
         {d.edges.map((row, i) => (
@@ -72,7 +74,7 @@ function Network({ d }) {
             </title>
           </circle>
         ))}
-        <circle cx="383" cy={height / 2} r="5" fill="#e8edeb" />
+        <circle cx="383" cy={height / 2} r="5" fill="var(--ink)" />
         <text x="383" y={height / 2 + 22} textAnchor="middle">
           Forecast
         </text>
@@ -187,28 +189,14 @@ export function Trace({ d, caption }) {
           <div>
             <h3>Rotation angles</h3>
             <small>Learned RY angle per qubit, in radians</small>
-            <div className="scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Wire</th>
-                    {q.angles.map((_, i) => (
-                      <th key={i}>Block {i + 1}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {q.angles[0].map((_, j) => (
-                    <tr key={j}>
-                      <td>q{j}</td>
-                      {q.angles.map((row, i) => (
-                        <td key={i}>{num(row[j], 3)}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ResponsiveTable
+              caption="Learned RY rotation angles per qubit and block"
+              headers={["Wire", ...q.angles.map((_, i) => `Block ${i + 1}`)]}
+              rows={q.angles[0].map((_, j) => [
+                `q${j}`,
+                ...q.angles.map((row) => num(row[j], 3)),
+              ])}
+            />
           </div>
         </div>
       )}
@@ -283,6 +271,8 @@ export function TrainingView({ runs, active, setActive, detail }) {
 
 export function Verification({ id, job, unit }) {
   const revision = React.useContext(ConnectionRevision);
+  const formRef = useRef(null);
+  useFormValidation(formRef);
   const [limit, setLimit] = useState(""),
     [rounds, setRounds] = useState(20),
     [seed, setSeed] = useState(42),
@@ -304,6 +294,7 @@ export function Verification({ id, job, unit }) {
   }, [endpoint, revision]);
   const run = async (e) => {
     e.preventDefault();
+    if (!formRef.current?.reportValidity()) return;
     setBusy(true);
     setError("");
     try {
@@ -333,16 +324,18 @@ export function Verification({ id, job, unit }) {
         with their training means. Noise adds Gaussian jitter scaled by each
         input’s training standard deviation.
       </p>
-      <form onSubmit={run} className="weatherTools">
-        <Field label="Rounds">
+      <form ref={formRef} noValidate onSubmit={run} className="weatherTools">
+        <Field label="Rounds" hint="1–100">
           <input
             type="number"
             min="1"
             max="100"
             required
             value={rounds}
+            data-error="ver-rounds-err"
             onChange={(e) => setRounds(e.target.value)}
           />
+          <FieldError id="ver-rounds-err">Enter 1 to 100 rounds.</FieldError>
         </Field>
         <Field label="Trial seed">
           <input
@@ -354,7 +347,7 @@ export function Verification({ id, job, unit }) {
             onChange={(e) => setSeed(e.target.value)}
           />
         </Field>
-        <Field label="Outage length (input steps)">
+        <Field label="Outage length (steps)" hint="1–144">
           <input
             type="number"
             min="1"
@@ -385,7 +378,7 @@ export function Verification({ id, job, unit }) {
             onChange={(e) => setLimit(e.target.value)}
           />
         </Field>
-        <button disabled={busy}>
+        <button type="submit" disabled={busy}>
           {busy ? "Verifying…" : "Run stress test"}
         </button>
       </form>
@@ -455,57 +448,39 @@ export function Verification({ id, job, unit }) {
                 {report.max_mae != null &&
                   ` Error limit: ${num(report.max_mae)} ${report.unit} per block.`}
               </p>
-              <div className="scroll">
-                <table aria-label="Forecast error under sensor stress">
-                  <thead>
-                    <tr>
-                      <th>Condition</th>
-                      <th>Mean MAE ({report.unit})</th>
-                      <th>Change from clean ({report.unit})</th>
-                      <th>Worst block ({report.unit})</th>
-                      <th>Finite blocks</th>
-                      {report.max_mae != null && <th>Within limit</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(report.scenarios).map(([key, score]) => {
-                      const delta =
-                        score.mean_mae != null &&
-                        report.scenarios.clean.mean_mae != null
-                          ? score.mean_mae - report.scenarios.clean.mean_mae
-                          : null;
-                      return (
-                        <tr key={key}>
-                          <th scope="row">
-                            {
-                              {
-                                clean: "Clean replay",
-                                delay: "One-step delay",
-                                outage: "Missing readings",
-                                noise: "Noisy readings",
-                              }[key]
-                            }
-                          </th>
-                          <td>{num(score.mean_mae)}</td>
-                          <td>
-                            {delta > 0 ? "+" : ""}
-                            {num(delta)}
-                          </td>
-                          <td>{num(score.worst_mae)}</td>
-                          <td>
-                            {score.finite_rounds}/{checks.length}
-                          </td>
-                          {report.max_mae != null && (
-                            <td>
-                              {score.within_limit}/{checks.length}
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <ResponsiveTable
+                caption="Forecast error under sensor stress"
+                headers={[
+                  "Condition",
+                  `Mean MAE (${report.unit})`,
+                  `Change from clean (${report.unit})`,
+                  `Worst block (${report.unit})`,
+                  "Finite blocks",
+                  ...(report.max_mae != null ? ["Within limit"] : []),
+                ]}
+                rows={Object.entries(report.scenarios).map(([key, score]) => {
+                  const delta =
+                    score.mean_mae != null &&
+                    report.scenarios.clean.mean_mae != null
+                      ? score.mean_mae - report.scenarios.clean.mean_mae
+                      : null;
+                  return [
+                    {
+                      clean: "Clean replay",
+                      delay: "One-step delay",
+                      outage: "Missing readings",
+                      noise: "Noisy readings",
+                    }[key],
+                    num(score.mean_mae),
+                    `${delta > 0 ? "+" : ""}${num(delta)}`,
+                    num(score.worst_mae),
+                    `${score.finite_rounds}/${checks.length}`,
+                    ...(report.max_mae != null
+                      ? [`${score.within_limit}/${checks.length}`]
+                      : []),
+                  ];
+                })}
+              />
             </>
           )}
           {!report.scenarios && report.max_mae != null && (

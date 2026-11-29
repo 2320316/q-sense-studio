@@ -32,7 +32,7 @@ def snapshot(weights, probe, features, model, arm, epoch):
         # Candidate-state input edges. Readout weights are from the same hidden units.
         edges=w[2 * hidden : 2 * hidden + min(12, hidden)].cpu().tolist(),
         readout=weights["head.weight"][0, :12].cpu().tolist(),
-        output=linear(h, weights["head.weight"], weights["head.bias"]).item(),
+        output=float(linear(h, weights["head.weight"], weights["head.bias"]).reshape(-1)[0].item()),
     )
     if arm == "qt":
         probs = model.probabilities()

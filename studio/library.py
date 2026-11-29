@@ -4,8 +4,9 @@ import csv
 import json
 import math
 import shutil
+from bisect import bisect_left
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -393,3 +394,339 @@ def normalize(key, cfg):
     except Exception:
         shutil.rmtree(new)
         raise
+
+
+def _parse_manila_stamp(raw: str, tz_name: str = "Asia/Manila") -> datetime:
+    zone = ZoneInfo(tz_name)
+    manila = ZoneInfo("Asia/Manila")
+    parsed = datetime.fromisoformat(raw.strip())
+    local = (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).astimezone(manila)
+    return local.replace(tzinfo=None, second=0, microsecond=0)
+
+
+def _read_param_series(src_cfg: dict, tz_name: str = "Asia/Manila") -> tuple[list[tuple[datetime, float]], dict, dict]:
+    ds_id = src_cfg["dataset_id"]
+    col = src_cfg["column"]
+    time_col = src_cfg.get("time_column") or ""
+    site_filter = (src_cfg.get("site") or "").strip()
+    path, info = data(ds_id)
+    if path.suffix != ".csv":
+        raise ValueError(f"Dataset {info['name']} is not a CSV table")
+
+    pts: dict[datetime, float] = {}
+    extras: dict[datetime, tuple[str, str]] = {}
+    with path.open(encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        fields = reader.fieldnames or []
+        t_key = time_col or ("timestamp" if "timestamp" in fields else "date")
+        if t_key not in fields:
+            raise ValueError(f"No timestamp column found in {info['name']}")
+        if col not in fields:
+            raise ValueError(f"Column '{col}' not found in {info['name']}")
+        for r in reader:
+            if site_filter and "site_id" in fields and (r.get("site_id") or "").strip() != site_filter:
+                continue
+            if "qa_flag" in fields and (r.get("qa_flag") or "VALID") not in ("VALID", "INTERPOLATED"):
+                continue
+            raw_val = (r.get(col) or "").strip()
+            raw_t = (r.get(t_key) or "").strip()
+            if not raw_val or not raw_t:
+                continue
+            try:
+                val = float(raw_val)
+                if not math.isfinite(val):
+                    continue
+                t = _parse_manila_stamp(raw_t, tz_name)
+            except ValueError:
+                continue
+            pts[t] = val
+            if "lat" in fields and "lon" in fields and r.get("lat") and r.get("lon"):
+                extras[t] = (r["lat"], r["lon"])
+    ordered = sorted(pts.items())
+    if not ordered:
+        raise ValueError(f"No valid observations for '{col}' in {info['name']}")
+    return ordered, info, extras
+
+
+def merge_datasets(cfg: dict) -> dict:
+    """Merge selected dataset columns for stage_cm, rain_mm, pressure_hpa, rh_pct, temp_c onto one timeline."""
+    name = (cfg.get("name") or "").strip() or "Merged 5-Parameter Dataset"
+    site = (cfg.get("site") or "C2").strip() or "C2"
+    tz_name = cfg.get("timezone") or "Asia/Manila"
+    sources = cfg.get("sources") or {}
+    params = ("stage_cm", "rain_mm", "pressure_hpa", "rh_pct", "temp_c")
+    loaded = {}
+    infos = {}
+    spine_extras = {}
+
+    for p in params:
+        sc = sources.get(p)
+        if sc and sc.get("dataset_id") and sc.get("column"):
+            pts, info, extras = _read_param_series(sc, tz_name)
+            loaded[p] = pts
+            infos[p] = info
+            if p == "stage_cm" or not spine_extras:
+                spine_extras = extras
+
+    if "stage_cm" not in loaded:
+        raise ValueError("Merging requires selecting a source for Flood / Water Level (stage_cm)")
+
+    spine_pts = loaded["stage_cm"]
+    deltas = [
+        int((spine_pts[i + 1][0] - spine_pts[i][0]).total_seconds())
+        for i in range(min(50, len(spine_pts) - 1))
+        if spine_pts[i + 1][0] > spine_pts[i][0]
+    ]
+    cadence_sec = Counter(deltas).most_common(1)[0][0] if deltas else 3600
+    target_min = int(cfg.get("interval_minutes") or (10 if cadence_sec <= 900 else 60))
+    step_td = timedelta(minutes=target_min)
+    tolerance = timedelta(minutes=max(target_min, 60))
+
+    # Build lookup structures for companion parameters
+    lookups = {}
+    for p, pts in loaded.items():
+        ts_list = [t for t, _ in pts]
+        val_list = [v for _, v in pts]
+        lookups[p] = (ts_list, val_list)
+
+    def lookup(param: str, t: datetime) -> str:
+        if param not in lookups:
+            return ""
+        ts_list, val_list = lookups[param]
+        idx = bisect_left(ts_list, t)
+        best_idx = None
+        best_diff = None
+        for cand in (idx - 1, idx):
+            if 0 <= cand < len(ts_list):
+                diff = abs(ts_list[cand] - t)
+                if best_diff is None or diff < best_diff:
+                    best_diff = diff
+                    best_idx = cand
+        if best_idx is not None and best_diff is not None and best_diff <= tolerance:
+            return f"{val_list[best_idx]:.4g}" if param == "rain_mm" else f"{val_list[best_idx]:.2f}"
+        return ""
+
+    # Provenance propagation
+    prov_set = {info.get("provenance", "observed") for info in infos.values()}
+    provenance = (
+        "era5_glofas_flood_proxy"
+        if "era5_glofas_flood_proxy" in prov_set
+        else ("era5_stage_proxy" if "era5_stage_proxy" in prov_set else ("synthetic" if "synthetic" in prov_set else "observed"))
+    )
+
+    new_dir = ROOT / "staged" / uuid4().hex
+    new_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        safe_slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name.lower()).strip("_") or "merged_dataset"
+        csv_path = new_dir / f"{safe_slug}.csv"
+        seen = set()
+        written = 0
+        with csv_path.open("w", newline="", encoding="utf8") as g:
+            writer = csv.DictWriter(g, fieldnames=CANON)
+            writer.writeheader()
+            for t, stage_val in spine_pts:
+                # Snap to aligned grid
+                minute_snap = (t.minute // target_min) * target_min if target_min < 60 else 0
+                t_aligned = t.replace(minute=minute_snap, second=0, microsecond=0)
+                if t_aligned in seen:
+                    continue
+                seen.add(t_aligned)
+                lat, lon = spine_extras.get(t, ("14.064146", "121.0762477"))
+                writer.writerow(
+                    {
+                        "timestamp": t_aligned.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "site_id": site,
+                        "qa_flag": "VALID",
+                        "stage_cm": f"{stage_val:.2f}",
+                        "rain_mm": lookup("rain_mm", t) or "0.0",
+                        "temp_c": lookup("temp_c", t),
+                        "rh_pct": lookup("rh_pct", t),
+                        "pressure_hpa": lookup("pressure_hpa", t),
+                        "lat": lat,
+                        "lon": lon,
+                    }
+                )
+                written += 1
+        if written < 20:
+            raise ValueError("Merged dataset produced too few aligned rows (need at least 20)")
+        records = inspect_files(new_dir, source="Merged parameters", provenance=provenance)
+        rec = records[0]
+        rec["name"] = name
+        rec["note"] = (
+            f"Merged 5-parameter dataset ({written:,} rows at {target_min}-min cadence for {site}) · "
+            f"parameters aligned: {', '.join(p for p in params if p in loaded)}."
+        )
+        save(ROOT / "staged" / rec["id"] / "info.json", rec)
+        shutil.rmtree(new_dir, ignore_errors=True)
+        committed = commit(rec["id"])
+        committed["note"] = rec["note"]
+        committed["name"] = name
+        save(ROOT / "datasets" / committed["id"] / "info.json", committed)
+        return committed
+    except Exception:
+        shutil.rmtree(new_dir, ignore_errors=True)
+        raise
+
+
+def dataset_timeline(key: str, site: str = "", limit: int = 480) -> dict:
+    """Return chronological observations and statistics for 3D flood map timeline animation."""
+    path, info = data(key)
+    if path.suffix != ".csv":
+        raise ValueError("3D timeline requires a CSV dataset")
+    target_site = (site or (info.get("sites") or [""])[0] or "").strip()
+    frames = []
+    with path.open(encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        fields = reader.fieldnames or []
+        t_col = "timestamp" if "timestamp" in fields else ("date" if "date" in fields else "")
+        if not t_col:
+            raise ValueError("Dataset lacks a timestamp or date column")
+        for r in reader:
+            if target_site and "site_id" in fields and (r.get("site_id") or "").strip() != target_site:
+                continue
+            if "qa_flag" in fields and (r.get("qa_flag") or "VALID") not in ("VALID", "INTERPOLATED"):
+                continue
+
+            def _num(col: str, fallback: float | None = None) -> float | None:
+                raw = (r.get(col) or "").strip()
+                if not raw:
+                    return fallback
+                try:
+                    v = float(raw)
+                    return v if math.isfinite(v) else fallback
+                except ValueError:
+                    return fallback
+
+            stage_val = _num("stage_cm") if "stage_cm" in fields else _num("rfh")
+            rain_val = _num("rain_mm") if "rain_mm" in fields else _num("rfh", 0.0)
+            if stage_val is None and rain_val is None:
+                continue
+            frames.append(
+                {
+                    "timestamp": r[t_col],
+                    "stage_cm": round(stage_val if stage_val is not None else 0.0, 2),
+                    "rain_mm": round(rain_val if rain_val is not None else 0.0, 3),
+                    "temp_c": _num("temp_c"),
+                    "rh_pct": _num("rh_pct"),
+                    "pressure_hpa": _num("pressure_hpa"),
+                }
+            )
+
+    if not frames:
+        raise ValueError("No valid chronological rows found for this dataset/site")
+
+    frames.sort(key=lambda x: x["timestamp"])
+    stages = [fr["stage_cm"] for fr in frames]
+    rains = [fr["rain_mm"] for fr in frames]
+    total_rows = len(frames)
+    if len(frames) > limit:
+        indices = sorted(set(np.linspace(0, len(frames) - 1, limit, dtype=int).tolist() + [int(np.argmax(stages))]))
+        frames = [frames[i] for i in indices]
+
+    return {
+        "id": info["id"],
+        "name": info["name"],
+        "site": target_site or "C2",
+        "provenance": info.get("provenance", "observed"),
+        "interval_minutes": info.get("interval_minutes") or 60,
+        "stats": {
+            "total_rows": total_rows,
+            "min_stage": round(float(min(stages)), 2),
+            "max_stage": round(float(max(stages)), 2),
+            "p90_stage": round(float(np.percentile(stages, 90)), 2),
+            "max_rain": round(float(max(rains)), 2),
+        },
+        "frames": frames,
+    }
+
+
+def delete_dataset(key: str) -> dict:
+    """Remove a committed dataset directory unless referenced by an active training job."""
+    from .storage import catalog
+
+    target = folder("datasets", key)
+    for run in catalog("runs", "state.json"):
+        if run.get("status") in ("running", "queued", "pausing"):
+            cfg_path = ROOT / "runs" / run["id"] / "config.json"
+            if cfg_path.exists():
+                cfg = read(cfg_path)
+                if key in (cfg.get("dataset"), cfg.get("warm_dataset")):
+                    raise RuntimeError("Dataset is currently in use by an active training run")
+    shutil.rmtree(target)
+    return {"deleted": key}
+
+
+def prepared_preview(key: str, limit: int = 100) -> dict:
+    """Return up to `limit` rows of the prepared table (canonical columns + causal engineered features)."""
+    path, info = data(key)
+    if path.suffix != ".csv":
+        return {
+            "id": info["id"],
+            "name": info["name"],
+            "kind": info.get("kind", "map"),
+            "stations": info.get("sites", []),
+            "total_rows": info.get("rows", 0),
+            "columns": info.get("columns", []),
+            "rows": info.get("preview", [])[:limit],
+        }
+
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        raw_cols = reader.fieldnames or []
+        raw_rows = []
+        for row in reader:
+            raw_rows.append(row)
+            if len(raw_rows) >= max(limit * 4, 240):
+                break
+
+    if info.get("kind") != "stage" or not {"timestamp", "site_id", "stage_cm", "rain_mm"}.issubset(raw_cols):
+        return {
+            "id": info["id"],
+            "name": info["name"],
+            "kind": info.get("kind", "table"),
+            "stations": info.get("sites", []),
+            "total_rows": info.get("rows", len(raw_rows)),
+            "columns": raw_cols,
+            "rows": [{k: str(r.get(k) or "") for k in raw_cols} for r in raw_rows[:limit]],
+        }
+
+    # Add quick causal rollups (rain_6h_mm, rise_cm_per_hour) per station for prepared-table inspection
+    step_hours = max(1 / 6, (info.get("interval_minutes") or 60) / 60.0)
+    win_6h = max(1, int(round(6.0 / step_hours)))
+    by_site_hist: dict[str, list[tuple[float, float]]] = {}
+    out_cols = [c for c in CANON if c in raw_cols] + ["rain_6h_mm", "rise_cm_per_hour"]
+    out_rows = []
+    for r in raw_rows:
+        sid = (r.get("site_id") or "").strip() or "UNKNOWN"
+        try:
+            st_v = float(r.get("stage_cm") or "nan")
+        except ValueError:
+            st_v = float("nan")
+        try:
+            rn_v = float(r.get("rain_mm") or "0")
+        except ValueError:
+            rn_v = 0.0
+        hist = by_site_hist.setdefault(sid, [])
+        hist.append((st_v, rn_v))
+        rain_6h = sum(x[1] for x in hist[-win_6h:] if math.isfinite(x[1])) if len(hist) >= win_6h else None
+        rise_hr = (
+            (hist[-1][0] - hist[-2][0]) / step_hours
+            if len(hist) >= 2 and math.isfinite(hist[-1][0]) and math.isfinite(hist[-2][0])
+            else None
+        )
+        row_dict = {c: str(r.get(c) or "") for c in CANON if c in raw_cols}
+        row_dict["rain_6h_mm"] = f"{rain_6h:.2f}" if rain_6h is not None else "—"
+        row_dict["rise_cm_per_hour"] = f"{rise_hr:+.2f}" if rise_hr is not None else "—"
+        out_rows.append(row_dict)
+        if len(out_rows) >= limit:
+            break
+
+    return {
+        "id": info["id"],
+        "name": info["name"],
+        "kind": info.get("kind", "stage"),
+        "stations": info.get("sites", []),
+        "total_rows": info.get("rows", len(out_rows)),
+        "columns": out_cols,
+        "rows": out_rows,
+    }

@@ -7,14 +7,16 @@ from torch import nn
 
 
 class Forecast(nn.Module):
-    def __init__(self, features, hidden):
+    def __init__(self, features, hidden, outputs=1):
         super().__init__()
+        self.outputs = outputs
         self.lstm = nn.LSTM(features, hidden, batch_first=True)
-        self.head = nn.Linear(hidden, 1)
+        self.head = nn.Linear(hidden, outputs)
 
     def forward(self, inputs):
         sequence, _ = self.lstm(inputs)
-        return self.head(sequence[:, -1]).squeeze(-1)
+        out = self.head(sequence[:, -1])
+        return out.squeeze(-1) if self.outputs == 1 else out
 
 
 class QuantumWeights(nn.Module):

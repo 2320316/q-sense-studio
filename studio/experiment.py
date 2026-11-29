@@ -5,7 +5,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
-from .forecast_data import rainfall, stage, windows
+from .forecast_data import multi_horizon_windows, rainfall, stage, stage_all, windows
 from .library import data
 
 ARMS = ("qt", "classical", "compact", "softmax")
@@ -23,9 +23,11 @@ class Experiment(BaseModel):
     mode: Literal["rainfall", "hourly", "local"] = "rainfall"
     site: str = "PH04010"
     features: list[str] = []
-    arms: list[Literal["qt", "classical", "compact", "softmax"]] = ["qt", "classical"]
+    arms: list[Literal["qt", "classical", "compact", "softmax"]] = ["qt"]
     lookback: int = Field(default=12, ge=2, le=144)
     horizon: Literal[1, 3, 6] = 1
+    horizons: list[int] = []
+    flood_threshold_cm: float | None = None
     hidden: int = Field(default=16, ge=2, le=128)
     depth: int = Field(default=2, ge=1, le=8)
     width: int = Field(default=24, ge=2, le=128)
@@ -56,8 +58,15 @@ class Experiment(BaseModel):
             raise ValueError("Choose distinct arms and one to twenty distinct seeds")
         if bool(self.val_start) != bool(self.test_start):
             raise ValueError("Set both validation and test dates, or leave both blank")
-        if self.mode == "local" and self.site not in ("C1", "C2", "C3", "C4"):
-            raise ValueError("Local telemetry sites are C1, C2, C3 or C4")
+        if self.horizons:
+            clean_h = sorted({int(h) for h in self.horizons})
+            if len(clean_h) != len(self.horizons) or len(clean_h) > 8:
+                raise ValueError("Choose 1 to 8 distinct forecast horizon steps")
+            if any(h < 1 or h > 168 * 6 for h in clean_h):
+                raise ValueError("Each horizon step must be between 1 and 1,008 steps")
+            self.horizons = clean_h
+        if self.mode == "local" and self.site not in ("ALL", "HQ", "C1", "C2", "C3", "C4"):
+            raise ValueError("Local telemetry sites are ALL, HQ, C1, C2, C3 or C4")
         if self.warm_dataset and (self.mode != "local" or not self.warm_site):
             raise ValueError("Transfer requires local mode and an hourly gauge ID")
         ordered = sorted(self.events, key=lambda e: e.start)
@@ -87,9 +96,30 @@ def source(c, warm=False):
             )
         if info.get("provenance") == "synthetic" and not warm:
             raise ValueError("Synthetic stage is for historical warm starts only")
-        dates, ticks, x, names, y = stage(
-            path, "hourly" if warm else c.mode, c.warm_site if warm else c.site
-        )
+        site_arg = c.warm_site if warm else c.site
+        if site_arg == "ALL" and not warm:
+            _, bundles = stage_all(path, c.mode, include_weather=(c.mode == "hourly"))
+            names = bundles[0][4]
+            all_dates, all_ticks, all_x, all_y = [], [], [], []
+            tick_offset = 0
+            for _, dates_st, ticks_st, x_st, _, y_st in bundles:
+                all_dates.extend(dates_st)
+                shifted = ticks_st + tick_offset
+                all_ticks.append(shifted)
+                all_x.append(x_st)
+                all_y.append(y_st)
+                tick_offset = int(shifted[-1]) + 10000
+            dates = all_dates
+            ticks = np.concatenate(all_ticks, axis=0)
+            x = np.vstack(all_x)
+            y = np.concatenate(all_y, axis=0)
+        else:
+            dates, ticks, x, names, y = stage(
+                path,
+                "hourly" if warm else c.mode,
+                site_arg,
+                include_weather=(not warm and c.mode == "hourly"),
+            )
     if not len(ticks) or (np.diff(ticks) <= 0).any():
         raise ValueError("No distinct ordered observations for this site")
     return dates, ticks, x, names, y
@@ -136,9 +166,29 @@ def partition(c, dates):
     return folds
 
 
-def shape_info(c, inputs):
+def horizon_labels(mode, horizons):
+    step_min = 60 if mode == "hourly" else (14400 if mode == "rainfall" else 10)
+    out = []
+    for h in horizons:
+        total_min = h * step_min
+        if mode == "rainfall":
+            out.append(f"+{h} dekad")
+        elif total_min % 1440 == 0 and total_min >= 2880:
+            days = total_min // 1440
+            out.append(f"+{days}d")
+        elif total_min % 60 == 0:
+            hrs = total_min // 60
+            out.append(f"+{hrs}h")
+        else:
+            out.append(f"+{total_min}m")
+    return out
+
+
+def shape_info(c, inputs, outputs=None):
+    outputs = (2 * len(c.horizons) if c.horizons else 1) if outputs is None else int(outputs)
+
     def count(h):
-        return 4 * h * (inputs + h + 2) + h + 1
+        return 4 * h * (inputs + h + 2) + outputs * (h + 1)
 
     weights = count(c.hidden)
     qubits = (weights - 1).bit_length()
@@ -146,6 +196,7 @@ def shape_info(c, inputs):
     compact = min(range(1, c.hidden + 1), key=lambda h: abs(count(h) - budget))
     return dict(
         weights=weights,
+        outputs=outputs,
         qubits=qubits,
         qt_trainable=budget,
         compact_hidden=compact,
@@ -154,7 +205,100 @@ def shape_info(c, inputs):
     )
 
 
+def _prepare_all_stations(c, fold=0):
+    path, info = data(c.dataset)
+    if info["kind"] != "stage":
+        raise ValueError(
+            "Import or map measured stage, interval rainfall, site, timestamp and QA columns first"
+        )
+    if info.get("provenance") == "synthetic":
+        raise ValueError("Synthetic stage is for historical warm starts only")
+    stations, bundles = stage_all(path, c.mode, include_weather=(c.mode == "hourly"))
+    available = bundles[0][4]
+    names = c.features or available
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate features")
+    if not set(names) <= set(available):
+        raise ValueError("Unknown feature. Available: " + ", ".join(available))
+    col_indices = [available.index(k) for k in names]
+
+    warmup = 143 if c.mode == "local" else 0
+    multi = bool(c.horizons)
+    hs = sorted(c.horizons) if multi else []
+    primary_idx = min(len(hs) - 1, 1 if len(hs) > 1 else 0) if multi else 0
+    horizon = (
+        hs[primary_idx]
+        if multi
+        else (c.horizon * (6 if c.mode == "local" else 1) if c.mode != "rainfall" else 1)
+    )
+    h_labels = horizon_labels(c.mode, hs) if multi else []
+
+    split_xs, split_ys, split_ids, split_stations = ([], [], []), ([], [], []), ([], [], []), ([], [], [])
+    all_dates, all_ticks, all_x, all_y = [], [], [], []
+    row_offset = 0
+    tick_offset = 0
+    first_bounds_iso = None
+
+    for sid, dates_st, ticks_st, x_st, avail_st, y_st in bundles:
+        if avail_st != available:
+            idx_map = [avail_st.index(k) for k in names]
+            xx_st = x_st[:, idx_map]
+        else:
+            xx_st = x_st[:, col_indices]
+        bounds_st = partition(c, dates_st)[fold]
+        if first_bounds_iso is None:
+            first_bounds_iso = [
+                dates_st[i].isoformat() if i < len(dates_st) else dates_st[-1].isoformat()
+                for i in bounds_st
+            ]
+        for s_idx, (a, b) in enumerate(zip(bounds_st, bounds_st[1:])):
+            if multi:
+                xs_s, ys_s, ids_s = multi_horizon_windows(ticks_st, xx_st, y_st, c.lookback, hs, a + warmup, b)
+            else:
+                xs_s, ys_s, ids_s = windows(ticks_st, xx_st, y_st, c.lookback, horizon, a + warmup, b)
+            split_xs[s_idx].append(xs_s)
+            split_ys[s_idx].append(ys_s)
+            split_ids[s_idx].append(ids_s + row_offset)
+            split_stations[s_idx].extend([sid] * len(ids_s))
+        all_dates.extend(dates_st)
+        shifted_ticks = ticks_st + tick_offset
+        all_ticks.append(shifted_ticks)
+        all_x.append(x_st)
+        all_y.append(y_st)
+        row_offset += len(dates_st)
+        tick_offset = int(shifted_ticks[-1]) + 10000
+
+    x_cat = np.vstack(all_x)
+    raw = [
+        (np.concatenate(split_xs[i], axis=0), np.concatenate(split_ys[i], axis=0), np.concatenate(split_ids[i], axis=0))
+        for i in range(3)
+    ]
+    origin = [
+        x_cat[ids, 0] if multi else x_cat[ids - horizon, 0]
+        for _, _, ids in raw
+    ]
+    return dict(
+        raw=raw,
+        feature_stage=x_cat[:, 0],
+        dates=all_dates,
+        names=names,
+        ticks=np.concatenate(all_ticks, axis=0),
+        y=np.concatenate(all_y, axis=0),
+        horizon=horizon,
+        horizons=hs,
+        horizon_labels=h_labels,
+        primary_idx=primary_idx,
+        origin=origin,
+        available=available,
+        stations=stations,
+        station_rows=split_stations,
+        bounds=first_bounds_iso or [],
+    )
+
+
 def prepare(c, fold=0, warm=False):
+    if c.site == "ALL" and c.mode != "rainfall" and not warm:
+        return _prepare_all_stations(c, fold=fold)
     dates, ticks, x, available, y = source(c, warm)
     names = c.features or (source(c)[3] if warm else available)
     if len(set(names)) != len(names):
@@ -176,17 +320,31 @@ def prepare(c, fold=0, warm=False):
     else:
         bounds = partition(c, dates)[fold]
     warmup = 143 if c.mode == "local" and not warm else 0
-    horizon = (
-        (c.horizon * (6 if c.mode == "local" and not warm else 1))
-        if c.mode != "rainfall"
-        else 1
-    )
-    raw = [
-        windows(ticks, xx, y, c.lookback, horizon, a + warmup, b)
-        for a, b in zip(bounds, bounds[1:])
-    ]
-    # Baselines use measured history even if the model omits stage from its predictors.
-    origin = [x[ids - horizon, 0] for _, _, ids in raw]
+    if c.horizons and not warm:
+        hs = sorted(c.horizons)
+        raw = [
+            multi_horizon_windows(ticks, xx, y, c.lookback, hs, a + warmup, b)
+            for a, b in zip(bounds, bounds[1:])
+        ]
+        primary_idx = min(len(hs) - 1, 1 if len(hs) > 1 else 0)
+        horizon = hs[primary_idx]
+        origin = [x[ids, 0] for _, _, ids in raw]
+        h_labels = horizon_labels(c.mode, hs)
+    else:
+        hs = []
+        primary_idx = 0
+        horizon = (
+            (c.horizon * (6 if c.mode == "local" and not warm else 1))
+            if c.mode != "rainfall"
+            else 1
+        )
+        raw = [
+            windows(ticks, xx, y, c.lookback, horizon, a + warmup, b)
+            for a, b in zip(bounds, bounds[1:])
+        ]
+        # Baselines use measured history even if the model omits stage from its predictors.
+        origin = [x[ids - horizon, 0] for _, _, ids in raw]
+        h_labels = []
     feature_stage = x[:, 0]
     return dict(
         raw=raw,
@@ -196,8 +354,13 @@ def prepare(c, fold=0, warm=False):
         ticks=ticks,
         y=y,
         horizon=horizon,
+        horizons=hs,
+        horizon_labels=h_labels,
+        primary_idx=primary_idx,
         origin=origin,
         available=available,
+        stations=[c.site],
+        station_rows=[[c.site] * len(ids) for _, _, ids in raw],
         bounds=[
             dates[i].isoformat() if i < len(dates) else dates[-1].isoformat()
             for i in bounds
@@ -221,6 +384,8 @@ def preview(c):
         folds=folds,
         features=p["names"],
         available=p["available"],
+        horizons=p.get("horizons", []),
+        horizon_labels=p.get("horizon_labels", []),
         jobs=len(specs),
         specs=specs,
         **shape_info(c, len(p["names"])),

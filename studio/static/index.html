@@ -3,8 +3,26 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#0a302f" />
-    <title>Q-Sense Studio</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        document.querySelector('meta[name="color-scheme"]').content =
+          localStorage.getItem("color-scheme") ?? "light dark";
+      } catch {}
+    </script>
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: light)"
+      content="#f3f6f6"
+    />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: dark)"
+      content="#0e1416"
+    />
+    <title>
+      Q-Sense Studio · Barangay Wawa Flood Early Warning &amp; QT-LSTM Workbench
+    </title>
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/app.js"></script>

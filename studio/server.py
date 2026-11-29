@@ -11,12 +11,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import HTTPException, FastAPI, File, Form, Query, Request, UploadFile
+from fastapi import Body, HTTPException, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock, Timeout
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import apparatus, benchmark, terrain
 from .experiment import Experiment, preview
 from .library import (
     LAYERS,
@@ -24,15 +25,28 @@ from .library import (
     TABLES,
     commit,
     data,
+    dataset_timeline,
+    delete_dataset,
     inspect_files,
+    merge_datasets,
     normalize,
+    prepared_preview,
     thin,
 )
 from .quantum_trace import frames_since
+from .scenario import run_scenario
 from .sources import SOURCES, collect
 from .storage import ROOT, catalog, folder, now, read, save
 from .verification import TrialSettings, verify
-from .weather import EXTRA_SOURCES, WeatherQuery, collect_weather
+from .weather import (
+    EXTRA_SOURCES,
+    ApparatusPullRequest,
+    DecadeFloodPullRequest,
+    WeatherQuery,
+    collect_wawa_apparatus,
+    collect_wawa_decade_flood,
+    collect_weather,
+)
 from .worker import update
 
 STATIC = Path(__file__).parent / "static"
@@ -127,6 +141,23 @@ def dataset(key: str):
     return data(key)[1]
 
 
+@app.delete("/api/library/{key}")
+def remove_dataset(key: str):
+    try:
+        return delete_dataset(key)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        if "does not exist" in str(exc).lower():
+            raise HTTPException(status_code=404, detail="Dataset not found") from exc
+        raise
+
+
+@app.get("/api/library/{key}/prepared")
+def library_prepared(key: str, limit: int = Query(default=100, ge=10, le=500)):
+    return prepared_preview(key, limit=limit)
+
+
 @app.post("/api/stage")
 def upload(files: list[UploadFile] = File(...), source: str = Form("Local import")):
     with tempfile.TemporaryDirectory() as d:
@@ -169,6 +200,36 @@ def map_columns(key: str, cfg: dict):
     return normalize(key, cfg)
 
 
+@app.post("/api/library/merge")
+def merge_library_datasets(cfg: dict):
+    return merge_datasets(cfg)
+
+
+@app.get("/api/library/{key}/timeline")
+def library_timeline(key: str, site: str = "", limit: int = Query(default=480, ge=20, le=2000)):
+    return dataset_timeline(key, site=site, limit=limit)
+
+
+@app.get("/api/terrain/wawa")
+def wawa_dem(grid_size: int = Query(default=32, ge=12, le=48)):
+    return terrain.get_wawa_dem(grid_size=grid_size)
+
+
+@app.get("/api/terrain/wawa/texture")
+def wawa_texture():
+    return FileResponse(terrain.get_wawa_texture(), media_type="image/jpeg")
+
+
+@app.put("/api/terrain/wawa/nodes")
+def save_wawa_nodes(payload: dict = Body(...)):
+    return terrain.save_custom_nodes(payload)
+
+
+@app.post("/api/terrain/wawa/nodes/reset")
+def reset_wawa_nodes():
+    return terrain.reset_optimal_nodes()
+
+
 @app.get("/api/sources")
 def sources():
     return SOURCES + EXTRA_SOURCES
@@ -190,6 +251,22 @@ def acquire(key: str):
         raise ValueError(
             f"Collection failed: {exc}. Retry or import the provider file."
         ) from exc
+
+
+@app.post("/api/sources/wawa-apparatus/pull")
+def pull_wawa_apparatus(req: ApparatusPullRequest = Body(default_factory=ApparatusPullRequest)):
+    try:
+        return collect_wawa_apparatus(req.days)
+    except Exception as exc:
+        raise ValueError(f"Barangay Wawa apparatus data pull failed: {exc}") from exc
+
+
+@app.post("/api/sources/wawa-decade-flood/pull")
+def pull_wawa_decade_flood(req: DecadeFloodPullRequest = Body(default_factory=DecadeFloodPullRequest)):
+    try:
+        return collect_wawa_decade_flood(req.years)
+    except Exception as exc:
+        raise ValueError(f"10-year flood dataset pull failed: {exc}") from exc
 
 
 @lru_cache
@@ -284,6 +361,24 @@ def inspect_run(key: str):
     )
 
 
+@app.delete("/api/runs/{key}")
+def delete_run(key: str):
+    root = folder("runs", key)
+    with FileLock(str(root / "state.lock")):
+        st = read(root / "state.json")
+        if st.get("status") in ("running", "pausing"):
+            raise ValueError("Pause or cancel the active run before deleting it")
+    shutil.rmtree(root)
+    return {"deleted": key}
+
+
+@app.post("/api/runs/{key}/scenario")
+def scenario_test(key: str, req: dict = Body(default_factory=dict)):
+    root = folder("runs", key)
+    cfg = read(root / "config.json")
+    return run_scenario(root, cfg, req)
+
+
 @app.post("/api/runs/{key}/{action}")
 def control(key: str, action: str):
     root = folder("runs", key)
@@ -373,11 +468,13 @@ def download(key: str, artifact: str, job: int = 0):
     elif artifact in (
         "forecast.csv",
         "inference.pt",
+        "qtlstm.pt",
         "result.json",
         "trained.pt",
         "verification.json",
     ):
-        file = job_folder(key, job) / artifact
+        real_name = "inference.pt" if artifact == "qtlstm.pt" else artifact
+        file = job_folder(key, job) / real_name
     elif artifact == "figure.svg":
         import matplotlib
 
@@ -393,14 +490,29 @@ def download(key: str, artifact: str, job: int = 0):
         fig = Figure(figsize=(10, 4), layout="constrained")
         ax = fig.subplots()
         dates = [datetime.fromisoformat(r["timestamp"]) for r in rows]
+        segments: list[tuple[int, int]] = []
+        seg_start = 0
+        for idx in range(1, len(dates)):
+            if dates[idx] < dates[idx - 1]:
+                segments.append((seg_start, idx))
+                seg_start = idx
+        segments.append((seg_start, len(dates)))
         for field, color in [
             ("observed", "#16364b"),
             (meta["arm"], "#078569"),
             ("persistence", "#a26437"),
         ]:
+            series_dates: list[datetime] = []
+            series_vals: list[float] = []
+            for seg_idx, (a, b) in enumerate(segments):
+                if seg_idx > 0:
+                    series_dates.append(dates[a])
+                    series_vals.append(float("nan"))
+                series_dates.extend(dates[a:b])
+                series_vals.extend(float(r[field]) for r in rows[a:b])
             ax.plot(
-                dates,
-                [float(r[field]) for r in rows],
+                series_dates,
+                series_vals,
                 label=field,
                 color=color,
                 linewidth=1.1,
@@ -419,7 +531,8 @@ def download(key: str, artifact: str, job: int = 0):
         raise ValueError("Unknown artifact")
     if not file.exists():
         raise ValueError("Artifact is not ready")
-    return FileResponse(file, filename=file.name)
+    out_name = "qsense-qtlstm.pt" if artifact == "qtlstm.pt" else file.name
+    return FileResponse(file, filename=out_name)
 
 
 @app.get("/api/presentation/reference")
@@ -437,6 +550,59 @@ def reference_image(index: int):
     if not image.is_file():
         raise HTTPException(404, "Reference image unavailable")
     return FileResponse(image, media_type="image/png")
+
+
+@app.get("/api/apparatus/status")
+def apparatus_status():
+    return apparatus.all_status()
+
+
+@app.get("/api/apparatus/node/{unit_id}")
+def apparatus_unit(unit_id: str):
+    return apparatus.unit_status(unit_id)
+
+
+@app.post("/api/apparatus/node/{unit_id}/suite/{suite_id}")
+def apparatus_submit(unit_id: str, suite_id: str, payload: dict):
+    return apparatus.submit_suite(unit_id, suite_id, payload)
+
+
+@app.post("/api/apparatus/node/{unit_id}/suite/{suite_id}/csv")
+async def apparatus_upload_csv(unit_id: str, suite_id: str, file: UploadFile = File(...)):
+    raw = await file.read()
+    return apparatus.parse_csv_and_grade(unit_id, suite_id, raw)
+
+
+@app.delete("/api/apparatus/node/{unit_id}/suite/{suite_id}")
+def apparatus_clear(unit_id: str, suite_id: str):
+    return apparatus.clear_suite(unit_id, suite_id)
+
+
+@app.get("/api/apparatus/template/{suite_id}.csv")
+def apparatus_template(suite_id: str):
+    return Response(
+        apparatus.csv_template(suite_id),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=qsense_{suite_id}_template.csv"},
+    )
+
+
+@app.get("/api/apparatus/fixture/{suite_id}")
+def apparatus_fixture(suite_id: str):
+    return apparatus.synthetic_fixture(suite_id)
+
+
+@app.get("/api/apparatus/report/{unit_id}")
+def apparatus_report(unit_id: str):
+    return JSONResponse(
+        apparatus.unit_status(unit_id),
+        headers={"Content-Disposition": f"attachment; filename=qsense_{unit_id}_certification.json"},
+    )
+
+
+@app.post("/api/benchmark/edge")
+def edge_benchmark(req: benchmark.EdgeBenchmarkRequest):
+    return benchmark.run_edge_benchmark(req)
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="app")

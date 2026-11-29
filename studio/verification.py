@@ -34,7 +34,10 @@ def verify(job: Path, settings: TrialSettings):
     bundle = torch.load(job / "inference.pt", map_location="cpu", weights_only=True)
     if bundle["features"] != p["names"] or bundle["lookback"] != config.lookback:
         raise ValueError("Exported model input schema differs from the test fold")
-    model = Forecast(len(p["names"]), bundle["hidden"]).eval()
+    outputs = int(bundle.get("outputs", 1))
+    multi = bool(p.get("horizons")) or outputs > 1
+    p_idx = int(bundle.get("primary_idx", p.get("primary_idx", 0)))
+    model = Forecast(len(p["names"]), bundle["hidden"], outputs=outputs).eval()
     model.load_state_dict(bundle["state_dict"])
     scale = bundle["scale"]
     x = torch.tensor(
@@ -43,12 +46,17 @@ def verify(job: Path, settings: TrialSettings):
 
     def predict(values):
         preds = torch.cat([model(b) for b in values.split(128)]).numpy().astype(float)
+        if preds.ndim == 2:
+            preds = preds[:, p_idx]
         return preds * scale["target_std"] + scale["target_mean"]
 
     clean = predict(x)
+    if getattr(truth, "ndim", 1) == 2:
+        truth = truth[:, p_idx]
+    target_ids = (ids + p["horizon"]) if multi else ids
     with (job / "forecast.csv").open() as f:
         rows = list(csv.DictReader(f))
-    if [r["timestamp"] for r in rows] != [p["dates"][i].isoformat() for i in ids]:
+    if [r["timestamp"] for r in rows] != [p["dates"][i].isoformat() for i in target_ids]:
         raise ValueError("Archived forecast timestamps differ from the test fold")
     replay = bool(
         np.allclose(

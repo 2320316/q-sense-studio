@@ -8,6 +8,7 @@ import {
 } from "./evidence";
 import { ReferenceEvidence } from "./reference";
 import { api, Field, labels, num, Tag, Plot } from "./common";
+import { ModalDialog, Tabs } from "./webStandards";
 
 function Comparison({ qt, classical, ablation, compact, plan, unit }) {
   const count = qt?.trainable ?? plan.qt_trainable,
@@ -33,7 +34,7 @@ function Comparison({ qt, classical, ablation, compact, plan, unit }) {
           <Bars
             rows={[
               ["QT-LSTM", count],
-              ["Classical LSTM", control],
+              ["Dim-Matched LSTM", control],
             ]}
             digits={0}
           />
@@ -72,6 +73,7 @@ function Comparison({ qt, classical, ablation, compact, plan, unit }) {
     </section>
   );
 }
+
 function Bars({ rows, digits = 2 }) {
   const available = rows.filter(([, v]) => Number.isFinite(v)),
     max = Math.max(1e-10, ...available.map(([, v]) => v));
@@ -84,7 +86,7 @@ function Bars({ rows, digits = 2 }) {
             <i
               style={{
                 width: (v / max) * 100 + "%",
-                background: name === labels.qt ? "var(--accent)" : "#94a3a1",
+                background: name === labels.qt ? "var(--accent)" : "var(--muted)",
               }}
             />
           </span>
@@ -137,22 +139,23 @@ function CircuitFrame({ frame, block, setBlock }) {
             <text x="0" y={y(q) + 4}>
               q{q}
             </text>
-            <path d={`M34 ${y(q)}H390`} stroke="#495859" />
+            <path d={`M34 ${y(q)}H390`} stroke="var(--muted)" />
             <rect
               x="40"
               y={y(q) - 10}
               width="103"
               height="20"
               rx="3"
-              fill="#25332f"
+              fill="var(--raised)"
+              stroke="var(--edge)"
             />
-            <circle cx="54" cy={y(q)} r="7" stroke="#69877d" fill="none" />
+            <circle cx="54" cy={y(q)} r="7" stroke="var(--accent)" fill="none" />
             <line
               x1="54"
               y1={y(q)}
               x2={54 + 6 * Math.sin(angle)}
               y2={y(q) - 6 * Math.cos(angle)}
-              stroke="#77dfce"
+              stroke="var(--accent)"
               strokeWidth="2"
             />
             <text x="69" y={y(q) + 4}>
@@ -165,14 +168,14 @@ function CircuitFrame({ frame, block, setBlock }) {
                   y={y(q) - 3}
                   width="70"
                   height="6"
-                  fill="#354043"
+                  fill="var(--grid)"
                 />
                 <rect
                   x="401"
                   y={y(q) - 3}
                   width={70 * frame.one_probabilities[q]}
                   height="6"
-                  fill="#77dfce"
+                  fill="var(--accent)"
                 />
                 <text x="478" y={y(q) + 4}>
                   {num(100 * frame.one_probabilities[q], 1)}%
@@ -184,13 +187,13 @@ function CircuitFrame({ frame, block, setBlock }) {
         {angles.map((_, q) => {
           const target = (q + 1) % n;
           return (
-            <g key={q} stroke="#eab67b" fill="#eab67b">
+            <g key={q} stroke="var(--advisory)" fill="var(--advisory)">
               <title>
                 Control q{q} → target q{target}
               </title>
               <line x1={x(q)} y1={y(q)} x2={x(q)} y2={y(target)} />
               <circle cx={x(q)} cy={y(q)} r="2.7" />
-              <circle cx={x(q)} cy={y(target)} r="4.3" fill="#181e20" />
+              <circle cx={x(q)} cy={y(target)} r="4.3" fill="var(--panel)" />
               <path d={`M${x(q) - 3} ${y(target)}h6m-3 -3v6`} />
             </g>
           );
@@ -378,6 +381,7 @@ function QuantumReplay({
         <>
           <div className="playback">
             <button
+              type="button"
               disabled={frames.length < 2}
               onClick={() => {
                 if (playing) {
@@ -406,6 +410,7 @@ function QuantumReplay({
               />
             </label>
             <button
+              type="button"
               className="secondary"
               disabled={!frames.length}
               onClick={() => {
@@ -442,10 +447,10 @@ function QuantumReplay({
                 }}
               />
               <div className="actions">
-                <button onClick={showCircuit}>
+                <button type="button" onClick={showCircuit}>
                   Inspect this epoch’s circuit
                 </button>
-                <button className="secondary" onClick={exportFigure}>
+                <button type="button" className="secondary" onClick={exportFigure}>
                   Download panel figure (SVG)
                 </button>
               </div>
@@ -531,8 +536,9 @@ export function PanelView({ runs, active, setActive, detail }) {
   const [choice, setChoice] = useState("follow"),
     [phase, setPhase] = useState("auto"),
     [focus, setFocus] = useState(false),
-    [section, setSection] = useState("Training comparison"),
+    [section, setSection] = useState("comparison"),
     [reference, setReference] = useState(null);
+
   useEffect(() => {
     let ok = true;
     api("presentation/reference")
@@ -542,14 +548,7 @@ export function PanelView({ runs, active, setActive, detail }) {
       ok = false;
     };
   }, []);
-  const shell = useRef(null);
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === "Escape") setFocus(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+
   const plan = detail?.plan,
     p = detail?.progress,
     results = detail?.results || [];
@@ -586,53 +585,151 @@ export function PanelView({ runs, active, setActive, detail }) {
     detail?.state.status,
   );
   const unit = detail?.config.mode === "rainfall" ? "mm" : "cm";
-  return (
-    <div
-      ref={shell}
-      className={"panelPresentation" + (focus ? " projection" : "")}
-    >
-      <div className="panelHead">
-        <div>
-          <h2>Quantum training comparison</h2>
-          <small>
-            {detail?.state.name || "Select an experiment"} ·{" "}
-            {labels[detail?.config.mode]} {detail?.config.site}
-          </small>
-        </div>
-        <button
-          className="secondary"
-          onClick={() => {
-            setFocus(!focus);
-            if (!focus) shell.current?.scrollTo(0, 0);
-          }}
-        >
-          {focus ? "Exit panel view" : "Expand for panel"}
-        </button>
-      </div>
-      <div
-        className="actions presentationNav"
-        role="group"
-        aria-label="Panel evidence"
-      >
-        {[
-          "Training comparison",
-          "Circuit",
-          "Forecasts & verification",
-          "Model stress test",
-          "Thesis evaluation",
-          ...(reference ? ["Wawa screenshots"] : []),
-        ].map((label) => (
-          <button
-            key={label}
-            className={section === label ? "" : "secondary"}
-            aria-pressed={section === label}
-            onClick={() => setSection(label)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      {section !== "Wawa screenshots" && (
+
+  const tabItems = [
+    {
+      id: "comparison",
+      label: "Training comparison",
+      render: () =>
+        !target ? (
+          <p>
+            This view needs a run with QT-LSTM enabled. Include the
+            dimension-matched classical LSTM for a paired accuracy comparison.
+          </p>
+        ) : (
+          <QuantumReplay
+            key={active + "-" + target.job + "-" + warm + "-fig"}
+            run={active}
+            job={target.job}
+            result={qt}
+            showCircuit={() => setSection("circuit")}
+            figureOnly
+            classical={classical}
+            plan={plan}
+            name={detail.state.name}
+            context={`fold ${target.fold + 1} · seed ${target.seed} · ${target.init}`}
+            classicalProgress={
+              p?.arm === "classical" &&
+              matched(p, target) &&
+              (p.phase === "hourly pretraining") === warm
+                ? p.history
+                : null
+            }
+            epochs={detail.config.epochs}
+            status={detail.state.status}
+            {...{ warm, live, unit, ongoing }}
+          />
+        ),
+    },
+    {
+      id: "circuit",
+      label: "Circuit",
+      render: () =>
+        !target ? (
+          <p>Select a run with QT-LSTM enabled.</p>
+        ) : (
+          <>
+            <QuantumReplay
+              key={active + "-" + target.job + "-" + warm + "-cir"}
+              run={active}
+              job={target.job}
+              result={qt}
+              showCircuit={() => setSection("circuit")}
+              figureOnly={false}
+              classical={classical}
+              plan={plan}
+              name={detail.state.name}
+              context={`fold ${target.fold + 1} · seed ${target.seed} · ${target.init}`}
+              classicalProgress={null}
+              epochs={detail.config.epochs}
+              status={detail.state.status}
+              {...{ warm, live, unit, ongoing }}
+            />
+            <Comparison {...{ qt, classical, ablation, compact, plan, unit }} />
+          </>
+        ),
+    },
+    {
+      id: "forecasts",
+      label: "Forecasts & verification",
+      render: () => (
+        <>
+          {target && (
+            <Comparison {...{ qt, classical, ablation, compact, plan, unit }} />
+          )}
+          {qt ? (
+            <ForecastEvidence
+              key={qt.job}
+              id={active}
+              current={qt}
+              unit={unit}
+            >
+              <p>
+                QT-LSTM · best validation epoch {qt.best_epoch} · held-out test
+                fold {qt.fold + 1}
+              </p>
+            </ForecastEvidence>
+          ) : (
+            <p>
+              Held-out forecasts become available when the selected QT job
+              finishes.
+            </p>
+          )}
+        </>
+      ),
+    },
+    {
+      id: "stress",
+      label: "Model stress test",
+      render: () => (
+        <section className="panel">
+          {qt ? (
+            <Verification
+              key={active + "-" + qt.job}
+              id={active}
+              job={qt.job}
+              unit={unit}
+            />
+          ) : (
+            <p>
+              The stress test becomes available after the selected QT model
+              finishes training.
+            </p>
+          )}
+        </section>
+      ),
+    },
+    {
+      id: "thesis",
+      label: "Thesis evaluation",
+      render: () =>
+        detail?.statistics?.jobs ? (
+          <ThesisEvaluation
+            unit={unit}
+            id={active}
+            statistics={detail.statistics}
+          />
+        ) : (
+          <p>
+            The run-wide thesis evaluation becomes available when all comparison
+            jobs finish.
+          </p>
+        ),
+    },
+    ...(reference
+      ? [
+          {
+            id: "screenshots",
+            label: "Wawa screenshots",
+            render: () => <ReferenceEvidence reference={reference} />,
+          },
+        ]
+      : []),
+  ];
+
+  const body = (
+    <div className="panelPresentation">
+      {section !== "screenshots" && (
         <div className="formGrid presentationInputs">
           <Field label="Experiment">
             <select value={active} onChange={(e) => setActive(e.target.value)}>
@@ -672,107 +769,48 @@ export function PanelView({ runs, active, setActive, detail }) {
           )}
         </div>
       )}
-      {section === "Wawa screenshots" && reference ? (
-        <ReferenceEvidence reference={reference} />
-      ) : !target ? (
-        <p>
-          This view needs a run with QT-LSTM enabled. Include the
-          dimension-matched classical LSTM for a paired accuracy comparison.
+      {target && section !== "screenshots" && (
+        <p className="pairContext">
+          Fold {target.fold + 1} · seed {target.seed} · {target.init} ·{" "}
+          {detail.state.status}
         </p>
-      ) : (
-        <>
-          <p className="pairContext">
-            Fold {target.fold + 1} · seed {target.seed} · {target.init} ·{" "}
-            {detail.state.status}
-          </p>
-          {(section === "Circuit" || section === "Training comparison") && (
-            <>
-              <QuantumReplay
-                key={active + "-" + target.job + "-" + warm}
-                run={active}
-                job={target.job}
-                result={qt}
-                showCircuit={() => setSection("Circuit")}
-                figureOnly={section === "Training comparison"}
-                classical={classical}
-                plan={plan}
-                name={detail.state.name}
-                context={`fold ${target.fold + 1} · seed ${target.seed} · ${target.init}`}
-                classicalProgress={
-                  p?.arm === "classical" &&
-                  matched(p, target) &&
-                  (p.phase === "hourly pretraining") === warm
-                    ? p.history
-                    : null
-                }
-                epochs={detail.config.epochs}
-                status={detail.state.status}
-                {...{ warm, live, unit, ongoing }}
-              />
-              {section === "Circuit" && (
-                <Comparison
-                  {...{ qt, classical, ablation, compact, plan, unit }}
-                />
-              )}
-            </>
-          )}
-          {section === "Forecasts & verification" && (
-            <>
-              <Comparison
-                {...{ qt, classical, ablation, compact, plan, unit }}
-              />
-              {qt ? (
-                <ForecastEvidence
-                  key={qt.job}
-                  id={active}
-                  current={qt}
-                  unit={unit}
-                >
-                  <p>
-                    QT-LSTM · best validation epoch {qt.best_epoch} · held-out
-                    test fold {qt.fold + 1}
-                  </p>
-                </ForecastEvidence>
-              ) : (
-                <p>
-                  Held-out forecasts become available when the selected QT job
-                  finishes.
-                </p>
-              )}
-            </>
-          )}
-          {section === "Model stress test" && (
-            <section className="panel">
-              {qt ? (
-                <Verification
-                  key={active + "-" + qt.job}
-                  id={active}
-                  job={qt.job}
-                  unit={unit}
-                />
-              ) : (
-                <p>
-                  The stress test becomes available after the selected QT model
-                  finishes training.
-                </p>
-              )}
-            </section>
-          )}
-          {section === "Thesis evaluation" &&
-            (detail.statistics?.jobs ? (
-              <ThesisEvaluation
-                unit={unit}
-                id={active}
-                statistics={detail.statistics}
-              />
-            ) : (
-              <p>
-                The run-wide thesis evaluation becomes available when all
-                comparison jobs finish.
-              </p>
-            ))}
-        </>
       )}
+      <Tabs
+        label="Panel evidence views"
+        items={tabItems}
+        value={section}
+        onChange={setSection}
+      />
     </div>
+  );
+
+  return (
+    <>
+      <div className="panelHead">
+        <div>
+          <h2>Quantum training comparison</h2>
+          <small>
+            {detail?.state.name || "Select an experiment"} ·{" "}
+            {labels[detail?.config.mode]} {detail?.config.site}
+          </small>
+        </div>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setFocus(true)}
+        >
+          Expand for panel
+        </button>
+      </div>
+      {!focus && body}
+      <ModalDialog
+        open={focus}
+        onClose={() => setFocus(false)}
+        title={`Quantum training comparison · ${detail?.state.name || "Panel"}`}
+        wide
+      >
+        {focus && body}
+      </ModalDialog>
+    </>
   );
 }

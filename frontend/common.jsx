@@ -38,7 +38,10 @@ export async function api(path, body, method) {
   }
   return response.json();
 }
+
 const icons = {
+  dashboard: "M3 12l9-9 9 9 M5 10v10h5v-6h4v6h5V10",
+  apparatus: "M12 2L2 7l10 5 10-5-10-5z M2 17l10 5 10-5 M2 12l10 5 10-5",
   home: "M3 10l9-7 9 7v10H3z M9 20v-7h6v7",
   data: "M3 6c0-4 18-4 18 0s-18 4-18 0 M3 6v12c0 4 18 4 18 0V6 M3 12c0 4 18 4 18 0",
   source: "M5 7h9m-4-4 4 4-4 4 M19 17h-9m4-4-4 4 4 4",
@@ -54,7 +57,15 @@ const icons = {
   wave: "M2 15h3l3-9 4 14 4-17 3 12h3",
   file: "M5 3h9l5 5v13H5z M14 3v6h5",
   down: "M12 3v12m-5-5 5 5 5-5 M4 17v4h16v-4",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  alert: "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z M12 9v4 M12 17h.01",
+  more: "M12 5v.01 M12 12v.01 M12 19v.01",
+  chevronsLeft: "M11 17l-5-5 5-5 M18 17l-5-5 5-5",
+  chevronsRight: "M13 17l5-5-5-5 M6 17l5-5-5-5",
+  trash: "M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14",
+  calendar: "M3 9h18 M8 3v3 M16 3v3 M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
 };
+
 export function Icon({ name, size = 18 }) {
   return (
     <svg
@@ -64,19 +75,20 @@ export function Icon({ name, size = 18 }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      <path d={icons[name]} />
+      <path d={icons[name] || icons.wave} />
     </svg>
   );
 }
+
 export const labels = {
   qt: "QT-LSTM",
-  classical: "Classical LSTM",
-  compact: "Compact LSTM",
-  softmax: "Softmax generator",
+  classical: "Dim-Matched LSTM",
+  compact: "Param-Matched Compact LSTM",
+  softmax: "Classical Softmax Mapping",
   observed: "Observed",
   persistence: "Persistence",
   seasonal_mean: "Seasonal mean",
@@ -84,45 +96,85 @@ export const labels = {
   rate_of_rise: "Rate of rise",
   rainfall: "Rainfall pilot",
   hourly: "Stage A · hourly",
-  local: "Stage B · local",
+  local: "Stage B · local (10-min)",
 };
+
 export function Heading({ title, desc, children }) {
   return (
     <header className="pageHead">
       <div>
-        <h1>{title}</h1>
+        <h1 id="page-heading" tabIndex={-1} className="page-heading">
+          {title}
+        </h1>
         {desc && <p>{desc}</p>}
       </div>
       <div className="actions">{children}</div>
     </header>
   );
 }
-export function Field({ label, children }) {
+
+export function Field({ label, hint, children }) {
   return (
     <label className="field">
       <span>{label}</span>
+      {hint && <span className="hint">{hint}</span>}
       {children}
     </label>
   );
 }
+
 export function Empty({ children }) {
   return <div className="empty">{children}</div>;
 }
+
 export function Tag({ children }) {
   return <span className="tag">{children}</span>;
 }
+
+export function RiskBadge({ level }) {
+  const norm = String(level || "NORMAL").toUpperCase();
+  if (norm === "CRITICAL") {
+    return (
+      <span className="badge critical">
+        <span aria-hidden="true">⚠</span> CRITICAL
+      </span>
+    );
+  }
+  if (norm === "ADVISORY") {
+    return (
+      <span className="badge advisory">
+        <span aria-hidden="true">▲</span> ADVISORY
+      </span>
+    );
+  }
+  if (norm === "STALE") {
+    return (
+      <span className="badge warn">
+        <span aria-hidden="true">◷</span> STALE
+      </span>
+    );
+  }
+  return (
+    <span className="badge normal">
+      <span aria-hidden="true">✓</span> NORMAL
+    </span>
+  );
+}
+
 export const num = (n, d = 2) =>
   n == null
     ? "—"
     : Number(n).toLocaleString(undefined, { maximumFractionDigits: d });
+
 const colors = [
-  "#77dfce",
-  "#f0b56e",
-  "#a4b6df",
-  "#d3a4c8",
-  "#bdca87",
-  "#73bad6",
+  "var(--accent)",
+  "var(--advisory)",
+  "#5e81ac",
+  "#a96da3",
+  "#4d9078",
+  "#3b82f6",
 ];
+
 export function Plot({
   rows = [],
   fields = [],
@@ -152,7 +204,7 @@ export function Plot({
   const list = rows.slice(-n),
     W = width,
     H = height,
-    L = 42,
+    L = 44,
     R = 12,
     B = 32,
     T = 16;
@@ -252,7 +304,7 @@ export function Plot({
               d={d}
               stroke={colors[j % colors.length]}
               fill="none"
-              strokeWidth={j ? 1.35 : 1.8}
+              strokeWidth={j ? 1.5 : 2}
               vectorEffect="non-scaling-stroke"
               strokeLinejoin="round"
             />
@@ -266,7 +318,7 @@ export function Plot({
               <g key={name}>
                 <path
                   d={`M${pos} ${T}V${H - B}`}
-                  stroke="#d4ae77"
+                  stroke="var(--advisory)"
                   strokeDasharray="4 3"
                 />
                 <text x={Math.min(W - 64, pos + 4)} y={T + 11}>
@@ -316,6 +368,7 @@ export function Plot({
     </div>
   );
 }
+
 export function MapView({ layer, locations = {} }) {
   const points = Object.entries(locations);
   if (!layer?.bounds && !points.length)
@@ -351,7 +404,7 @@ export function MapView({ layer, locations = {} }) {
             height="27"
             patternUnits="userSpaceOnUse"
           >
-            <path d="M35 0H0V27" fill="none" stroke="#353d3e" />
+            <path d="M35 0H0V27" fill="none" stroke="var(--grid)" />
           </pattern>
         </defs>
         <rect width="700" height="270" fill="url(#graticule)" />
@@ -365,7 +418,7 @@ export function MapView({ layer, locations = {} }) {
                   y={25 + (i * 220) / grid.length}
                   width={650 / r.length + 1}
                   height={220 / grid.length + 1}
-                  fill={`hsl(161 30% ${80 - ((v - lo) / Math.max(hi - lo, 0.01)) * 55}%)`}
+                  fill={`hsl(161 30% ${75 - ((v - lo) / Math.max(hi - lo, 0.01)) * 50}%)`}
                 />
               ),
           ),
@@ -376,22 +429,22 @@ export function MapView({ layer, locations = {} }) {
               key={i}
               cx={X(ring[0][0])}
               cy={Y(ring[0][1])}
-              r="2"
-              fill="#77dfce"
+              r="2.5"
+              fill="var(--accent)"
             />
           ) : (
             <polyline
               key={i}
               points={ring.map((p) => X(p[0]) + "," + Y(p[1])).join(" ")}
-              fill="#66cabb44"
-              stroke="#70c6b8"
-              strokeWidth=".7"
+              fill="color-mix(in oklab, var(--accent), transparent 72%)"
+              stroke="var(--accent)"
+              strokeWidth=".9"
             />
           ),
         )}
         {points.map(([k, [lon, lat]]) => (
           <g key={k}>
-            <circle cx={X(lon)} cy={Y(lat)} r="4" fill="#f0b56e" />
+            <circle cx={X(lon)} cy={Y(lat)} r="4.5" fill="var(--advisory)" />
             <text x={X(lon) + 6} y={Y(lat)}>
               {k}
             </text>
@@ -407,6 +460,7 @@ export function MapView({ layer, locations = {} }) {
     </>
   );
 }
+
 export function Circuit({ qubits = 0, depth = 2, info }) {
   const n = Math.min(qubits || 5, 5);
   return (
@@ -422,7 +476,7 @@ export function Circuit({ qubits = 0, depth = 2, info }) {
             <text x="7" y={20 + q * 24}>
               q{q}
             </text>
-            <path d={`M32 ${16 + q * 24}H449`} stroke="#657372" />
+            <path d={`M32 ${16 + q * 24}H449`} stroke="var(--muted)" />
             {[66, 250].map((start) => (
               <g key={start}>
                 <rect
@@ -431,8 +485,8 @@ export function Circuit({ qubits = 0, depth = 2, info }) {
                   width="37"
                   height="20"
                   rx="4"
-                  fill="#21403a"
-                  stroke="#4b9786"
+                  fill="var(--raised)"
+                  stroke="var(--accent)"
                 />
                 <text x={start + 9} y={20 + q * 24}>
                   Ry
@@ -442,10 +496,10 @@ export function Circuit({ qubits = 0, depth = 2, info }) {
           </g>
         ))}
         {[0, 1, 2, 3].slice(0, n - 1).map((q) => (
-          <g key={q} stroke="#d7ac70" fill="#d7ac70">
+          <g key={q} stroke="var(--advisory)" fill="var(--advisory)">
             <path d={`M${126 + q * 22} ${16 + q * 24}v24`} />
             <circle cx={126 + q * 22} cy={16 + q * 24} r="3" />
-            <circle cx={126 + q * 22} cy={40 + q * 24} r="5" fill="#171e20" />
+            <circle cx={126 + q * 22} cy={40 + q * 24} r="5" fill="var(--panel)" />
             <path d={`M${122 + q * 22} ${40 + q * 24}h8m-4-4v8`} />
           </g>
         ))}
@@ -460,7 +514,7 @@ export function Circuit({ qubits = 0, depth = 2, info }) {
           <summary>Learned basis probabilities</summary>
           {info.states.map((s, i) => (
             <div key={s}>
-              <code>{s.toString(2).padStart(info.qubits, "0")}</code>　
+              <code>{s.toString(2).padStart(info.qubits, "0")}</code>{" "}
               {num(info.probabilities[i], 6)}
             </div>
           ))}

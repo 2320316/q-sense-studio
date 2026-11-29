@@ -263,4 +263,49 @@ def report(root, c):
         and (c.lookback, c.horizon, c.hidden) == (36, 3, 32)
         and len(c.seeds) == 5
     )
+
+    arm_reg = defaultdict(list)
+    for row in out["seed_means"]:
+        arm_reg[(row["arm"], row["init"])].append(row)
+    arm_warn = defaultdict(lambda: dict(tp=0, fn=0, fp=0, tn=0))
+    for w in out["warnings"]:
+        bucket = arm_warn[(w["arm"], w["init"])]
+        for k in ("tp", "fn", "fp", "tn"):
+            bucket[k] += int(w[k])
+
+    ratio = lambda a, b: a / b if b else None
+    out["arm_summary"] = []
+    for (arm, init), rows in sorted(arm_reg.items()):
+        summary = dict(
+            arm=arm,
+            init=init,
+            mae=float(np.mean([r["mae"] for r in rows if r["mae"] is not None]))
+            if any(r["mae"] is not None for r in rows)
+            else None,
+            rmse=float(np.mean([r["rmse"] for r in rows if r["rmse"] is not None]))
+            if any(r["rmse"] is not None for r in rows)
+            else None,
+            nse=float(np.mean([r["nse"] for r in rows if r["nse"] is not None]))
+            if any(r["nse"] is not None for r in rows)
+            else None,
+            pod=None,
+            mwr=None,
+            precision=None,
+            far=None,
+            pofd=None,
+            f1=None,
+        )
+        if (arm, init) in arm_warn:
+            w = arm_warn[(arm, init)]
+            tp, fn, fp, tn = w["tp"], w["fn"], w["fp"], w["tn"]
+            summary.update(
+                pod=ratio(tp, tp + fn),
+                mwr=ratio(fn, tp + fn),
+                precision=ratio(tp, tp + fp),
+                far=ratio(fp, tp + fp),
+                pofd=ratio(fp, fp + tn),
+                f1=ratio(2 * tp, 2 * tp + fp + fn),
+            )
+        out["arm_summary"].append(summary)
+
     return out
